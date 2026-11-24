@@ -59,7 +59,8 @@ zipped/
 
 # Media & Temporary Artifacts
 reports/
-ashby/
+/ashby/
+!scraper/ashby/**
 *.mp4
 *.png
 mailconnect/
