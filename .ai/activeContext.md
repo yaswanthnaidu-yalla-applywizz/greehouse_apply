@@ -1,3 +1,16 @@
+# Current Session Update (2026-11-25 - Multi-ATS Greenhouse & Ashby Job Scraper)
+
+- **Shipped Multi-ATS Scraper Suite for Greenhouse & Ashby (`scraper/`, dashboard tab, Express routes)**:
+  - **Seed Directory Ingestion**: Consolidated 7,121 Greenhouse company boards and 2,799 Ashby company boards into `scraper/greenhouse/greenhouse_companies.json` and `scraper/ashby/ashby_companies.json` from LastRoundAI directory and local Excel source.
+  - **High-Concurrency Scraping Engines**: Built `scraper/greenhouse/greenhouseScraper.ts` and `scraper/ashby/ashbyScraper.ts` with p-limit concurrency querying official public unauthenticated endpoints.
+  - **Location & Office Aggregation**: Resolved location drops by aggregating Greenhouse `offices[]` with `location.name` and Ashby `secondaryLocations[]` / `postalAddress` with primary `location`.
+  - **Filter Engine**: Built `scraper/shared/filterEngine.ts` supporting title keywords (OR / match any), exclude keywords, description/tech stack regex, comprehensive US states/metro regex, department, employment type, seniority, and visa sponsorship flags.
+  - **Interactive Dashboard UI**: Built `dashboard/components/ScraperView.tsx` integrated as a primary tab in both `AdminDashboard.tsx` and `DevDashboard.tsx` with live progress bars, status polling, and CSV/JSON downloads.
+  - **Full 9,920-Company Registry Verification**:
+    - **Past 24 Hours (USA, Tech Roles)**: 478 unique jobs (444 Greenhouse, 34 Ashby).
+    - **All Active Open Listings (USA, Tech Roles)**: 3,313 unique jobs on Ashby.
+  - **Unit Tests & Typechecks**: All 12 scraper tests pass (`tests/scraperSeeds.test.ts`, `tests/scraperFilterEngine.test.ts`, `tests/scraperRoutes.test.ts`); typechecks pass cleanly.
+
 # Current Session Update (2026-11-24 - Tenant Rate Limiting, 75s Confirmation & Benchmark Remediation)
 
 - **Shipped Tenant Rate Limiting, 75s Confirmation & Ashby Abuse Backoff (Commit `fd8c8be`, pushed to `origin/dev`)**:
