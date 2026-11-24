@@ -113,7 +113,7 @@ export const ScraperView: React.FC = () => {
       keywords: kws,
       excludeKeywords: excludeKeywords.split(',').map(s => s.trim()).filter(Boolean),
       techStack: techStack.split(',').map(s => s.trim()).filter(Boolean),
-      hours: Number(hours) || 24,
+      hours: hours === 0 ? 0 : (Number(hours) || 24),
       country: selectedCountries,
       department: selectedDepartments,
       employmentType: selectedEmployment,
@@ -293,7 +293,7 @@ export const ScraperView: React.FC = () => {
               Time Window (Freshness)
             </label>
             <div className="flex flex-wrap items-center gap-2">
-              {([12, 24, 48, 168] as const).map(h => (
+              {([12, 24, 48, 168, 0] as const).map(h => (
                 <button
                   key={h}
                   type="button"
@@ -304,7 +304,7 @@ export const ScraperView: React.FC = () => {
                       : 'bg-[#2c2c2e] text-[#8e8e93] border-[#3a3a3c] hover:text-white'
                   }`}
                 >
-                  {h === 168 ? '7 Days' : `Past ${h}h`}
+                  {h === 0 ? 'All Active (Any Time)' : h === 168 ? '7 Days' : `Past ${h}h`}
                 </button>
               ))}
               <div className="flex items-center gap-1 text-xs text-[#8e8e93]">
