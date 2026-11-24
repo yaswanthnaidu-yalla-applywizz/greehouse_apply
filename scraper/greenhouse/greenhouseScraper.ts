@@ -39,7 +39,7 @@ export async function scrapeGreenhouse(
   const total = companies.length;
   let scanned = 0;
   const matchedJobs: ScrapedJob[] = [];
-  const limit = pLimit(15);
+  const limit = pLimit(25);
 
   const tasks = companies.map(comp =>
     limit(async () => {

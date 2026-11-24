@@ -17,7 +17,8 @@ async function runCli() {
   const atsArg = (getArg(args, 'ats') || 'both') as AtsType;
   const kwArg = getArg(args, 'keywords') || 'software engineer, backend, full stack';
   const hoursArg = parseInt(getArg(args, 'hours') || '24', 10);
-  const maxArg = parseInt(getArg(args, 'max') || getArg(args, 'max-companies') || '100', 10);
+  const rawMax = getArg(args, 'max') || getArg(args, 'max-companies');
+  const maxArg = rawMax === 'all' || rawMax === '0' || args.includes('--all') ? undefined : (rawMax ? parseInt(rawMax, 10) : undefined);
   const countryArg = getArg(args, 'country');
   const country = countryArg ? countryArg.split(',').map(s => s.trim()).filter(Boolean) : undefined;
 
