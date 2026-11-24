@@ -4,6 +4,7 @@ import os from 'os';
 import { getDbClient, isSupabaseConfigured } from './client.js';
 import { isSandboxMode } from './sandboxClient.js';
 import { getProfile } from './profiles.js';
+import { isS3Configured, uploadToS3 } from './s3Storage.js';
 import config from '../config/env.js';
 import { createLogger } from '../utils/logger.js';
 import { resolveResumeDomain, buildResumeStorageFilename } from '../utils/resumeNaming.js';
@@ -321,6 +322,11 @@ export async function uploadProof(
   applicationId: string,
   imageBuffer: Buffer
 ): Promise<string> {
+  if (isS3Configured()) {
+    const s3Url = await uploadToS3('web_proofs', `${applicationId}_web.png`, imageBuffer, 'image/png');
+    if (s3Url) return s3Url;
+  }
+
   const storagePath = webProofStoragePath(applicationId);
 
   if (isSupabaseConfigured()) {
@@ -399,6 +405,11 @@ export async function uploadFailedScreenshot(
   applicationId: string,
   imageBuffer: Buffer
 ): Promise<string> {
+  if (isS3Configured()) {
+    const s3Url = await uploadToS3('failed_proofs', `${applicationId}_failed.png`, imageBuffer, 'image/png');
+    if (s3Url) return s3Url;
+  }
+
   const storagePath = failedProofStoragePath(applicationId);
 
   if (isSupabaseConfigured()) {
@@ -471,6 +482,11 @@ export async function uploadEmailProof(
   applicationId: string,
   imageBuffer: Buffer
 ): Promise<string> {
+  if (isS3Configured()) {
+    const s3Url = await uploadToS3('email_proofs', `${applicationId}_mail_proof.png`, imageBuffer, 'image/png');
+    if (s3Url) return s3Url;
+  }
+
   const storagePath = emailProofStoragePath(applicationId);
 
   if (isSupabaseConfigured()) {
