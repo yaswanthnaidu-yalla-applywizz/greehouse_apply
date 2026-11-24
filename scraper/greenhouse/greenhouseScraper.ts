@@ -61,9 +61,12 @@ export async function scrapeGreenhouse(
           const data = (await res.json()) as { jobs?: GreenhouseApiJob[] };
           if (Array.isArray(data?.jobs)) {
             for (const j of data.jobs) {
-              const loc = j.location?.name || '';
+              const officeLocs = j.offices?.map(o => o.location || o.name).filter(Boolean) || [];
+              const allLocParts = [j.location?.name, ...officeLocs].filter(Boolean);
+              const loc = Array.from(new Set(allLocParts)).join(' / ') || j.location?.name || '';
               const isRemote = /remote|work from home|anywhere/i.test(loc);
               const dept = j.departments?.map(d => d.name).join(', ') || '';
+              const isUS = /(usa|united states)/i.test(loc);
 
               const job: ScrapedJob = {
                 id: `gh-${j.id}`,
@@ -73,6 +76,7 @@ export async function scrapeGreenhouse(
                 title: j.title || 'Untitled',
                 location: loc,
                 isRemote,
+                country: isUS ? 'United States' : undefined,
                 department: dept,
                 employmentType: 'Full-Time',
                 seniority: deriveSeniority(j.title || ''),

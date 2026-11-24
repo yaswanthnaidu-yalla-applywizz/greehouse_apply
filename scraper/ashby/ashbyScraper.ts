@@ -68,9 +68,18 @@ export async function scrapeAshby(
           const data = (await res.json()) as { jobs?: AshbyApiJob[] };
           if (Array.isArray(data?.jobs)) {
             for (const j of data.jobs) {
-              const loc = j.location || (j.secondaryLocations?.[0]?.location) || '';
+              const allLocs = [
+                j.location,
+                ...(j.secondaryLocations?.map(s => s.location) || []),
+                (j as any).address?.postalAddress?.addressLocality,
+                (j as any).address?.postalAddress?.addressRegion,
+                (j as any).address?.postalAddress?.addressCountry
+              ].filter(Boolean).join(', ');
+
+              const loc = allLocs || j.location || '';
               const isRemote = j.isRemote ?? /remote|anywhere/i.test(loc);
               const dept = [j.department, j.team].filter(Boolean).join(' - ');
+              const isUS = /(usa|united states)/i.test(allLocs) || (j as any).address?.postalAddress?.addressCountry === 'USA';
 
               const job: ScrapedJob = {
                 id: `ashby-${j.id}`,
@@ -80,6 +89,7 @@ export async function scrapeAshby(
                 title: j.title || 'Untitled',
                 location: loc,
                 isRemote,
+                country: isUS ? 'United States' : undefined,
                 department: dept,
                 employmentType: j.employmentType || 'FullTime',
                 seniority: deriveSeniority(j.title || ''),

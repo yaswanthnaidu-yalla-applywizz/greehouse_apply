@@ -56,9 +56,36 @@ export function matchesFilter(job: ScrapedJob, options: ScrapeFilterOptions): bo
     const matchCountry = options.country.some(c => {
       const clean = c.trim().toLowerCase();
       if (clean === 'united states' || clean === 'us' || clean === 'usa') {
-        if (locLower.includes('india') || locLower.includes('jaipur') || locLower.includes('bangalore') || locLower.includes('bengaluru') || locLower.includes('hyderabad') || locLower.includes('pune') || locLower.includes('delhi') || locLower.includes('mumbai') || locLower.includes('noida')) {
+        if (
+          locLower.includes('india') ||
+          locLower.includes('jaipur') ||
+          locLower.includes('bangalore') ||
+          locLower.includes('bengaluru') ||
+          locLower.includes('hyderabad') ||
+          locLower.includes('pune') ||
+          locLower.includes('delhi') ||
+          locLower.includes('mumbai') ||
+          locLower.includes('noida') ||
+          locLower.includes('united kingdom') ||
+          locLower.includes('uk') ||
+          locLower.includes('london') ||
+          locLower.includes('germany') ||
+          locLower.includes('berlin') ||
+          locLower.includes('munich') ||
+          locLower.includes('france') ||
+          locLower.includes('paris') ||
+          locLower.includes('canada') ||
+          locLower.includes('toronto') ||
+          locLower.includes('vancouver') ||
+          locLower.includes('montreal')
+        ) {
           return false;
         }
+
+        const usStatesFull = /(california|texas|new york|washington|florida|massachusetts|illinois|colorado|virginia|georgia|north carolina|ohio|pennsylvania|michigan|arizona|new jersey|tennessee|indiana|maryland|minnesota|missouri|wisconsin|oregon|utah|connecticut|nevada|alabama|south carolina|kentucky|louisiana|oklahoma|iowa|kansas|arkansas|nebraska|idaho|hawaii|new hampshire|maine|rhode island|montana|delaware|south dakota|north dakota|alaska|vermont|wyoming|district of columbia)/i;
+        const usCitiesAndShortcuts = /\b(nyc|new york city|sf|san francisco|los angeles|seattle|austin|boston|chicago|denver|atlanta|bay area|silicon valley)\b/i;
+        const usStatesCodes = /\b(al|ak|az|ar|ca|co|ct|de|fl|ga|hi|id|il|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy)\b/i;
+
         return (
           locLower.includes('united states') ||
           locLower.includes('usa') ||
@@ -67,8 +94,11 @@ export function matchesFilter(job: ScrapedJob, options: ScrapeFilterOptions): bo
           locLower.includes('remote - us') ||
           locLower.includes('remote (us)') ||
           locLower.includes('remote, us') ||
-          /\b(al|ak|az|ar|ca|co|ct|de|fl|ga|hi|id|il|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy)\b/i.test(locLower) ||
-          /(,\s*in\b|\bin,\s*|indiana)/i.test(locLower)
+          usStatesFull.test(locLower) ||
+          usCitiesAndShortcuts.test(locLower) ||
+          usStatesCodes.test(locLower) ||
+          /(,\s*in\b|\bin,\s*)/i.test(locLower) ||
+          job.country?.toLowerCase() === 'united states'
         );
       }
       return locLower.includes(clean);
