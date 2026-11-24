@@ -60,10 +60,14 @@ export function getSandboxPool(): pg.Pool {
     return poolInstance;
   }
 
+  const isRemote = !connectionString.includes('localhost') && !connectionString.includes('127.0.0.1');
+  const useSsl = connectionString.includes('sslmode=require') || isRemote;
+
   poolInstance = new Pool({
     connectionString,
     max: 10,
     idleTimeoutMillis: 30000,
+    ...(useSsl && !isSandboxTestMode() ? { ssl: { rejectUnauthorized: false } } : {}),
     ...(isSandboxTestMode() ? { verify: (client, done) => verifySandboxTestClient(client as pg.Client, done) } : {}),
   });
   poolConnectionString = connectionString;

@@ -45,6 +45,10 @@ export function createSupabaseServerClient(url: string, serviceKey: string): Sup
   if (process.env.SANDBOX === 'true' || process.env.SANDBOX === '1') {
     return getSandboxClient() as unknown as SupabaseClient;
   }
+
+  if (process.env.DATABASE_URL || config.DATABASE_URL) {
+    return getSandboxClient() as unknown as SupabaseClient;
+  }
   return createClient(url, serviceKey, {
     auth: {
       persistSession: false,
@@ -203,6 +207,9 @@ export function isSupabaseConfigured(): boolean {
   if (process.env.SANDBOX === 'true' || process.env.SANDBOX === '1') {
     return true;
   }
+  if (process.env.DATABASE_URL || config.DATABASE_URL) {
+    return true;
+  }
   if (process.env.FORCE_MEMORY_DB === 'true') {
     return false;
   }
@@ -243,6 +250,10 @@ export function logSupabaseCredentialIdentity(context = 'Supabase'): void {
  */
 export function getDbClient(): SupabaseClient {
   if (process.env.SANDBOX === 'true' || process.env.SANDBOX === '1') {
+    return getSandboxClient() as unknown as SupabaseClient;
+  }
+
+  if (process.env.DATABASE_URL || config.DATABASE_URL) {
     return getSandboxClient() as unknown as SupabaseClient;
   }
 
