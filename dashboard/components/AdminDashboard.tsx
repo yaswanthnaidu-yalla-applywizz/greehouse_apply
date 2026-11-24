@@ -7,6 +7,7 @@ import { useApplicationStatsInvalidation } from '../hooks/useApplicationStatsInv
 import { TetrominoLoader } from './TetrominoLoader.js';
 import { DevFilteredView } from './DevFilteredView.js';
 import { AnalysisView } from './AnalysisView.js';
+import { ScraperView } from './ScraperView.js';
 
 interface EmailProofData {
   subject?: string;
@@ -342,7 +343,7 @@ const ClientTable: React.FC<{
 export const AdminDashboard: React.FC = () => {
   const { token, loading: authLoading, isAuthorized, signOut } = useRequireRole(['admin']);
 
-  const [tab, setTab] = useState<'overview' | 'analysis' | 'filtered' | 'managers' | 'operators' | 'applications' | 'activity' | 'system' | 'guide'>('overview');
+  const [tab, setTab] = useState<'overview' | 'analysis' | 'filtered' | 'managers' | 'operators' | 'applications' | 'activity' | 'system' | 'guide' | 'scraper'>('overview');
   const [dateMode, setDateMode] = useState<'today' | 'week' | 'month' | 'lifetime' | 'custom'>('today');
   const [customFrom, setCustomFrom] = useState<string>(getTodayIST);
   const [customTo, setCustomTo] = useState<string>(getTodayIST);
@@ -712,8 +713,8 @@ export const AdminDashboard: React.FC = () => {
     );
   }
 
-  const tabs: Array<'overview' | 'analysis' | 'filtered' | 'managers' | 'operators' | 'applications' | 'activity' | 'system' | 'guide'> =
-    ['overview', 'analysis', 'filtered', 'managers', 'operators', 'applications', 'activity', 'system', 'guide'];
+  const tabs: Array<'overview' | 'analysis' | 'filtered' | 'managers' | 'operators' | 'applications' | 'activity' | 'system' | 'guide' | 'scraper'> =
+    ['overview', 'analysis', 'filtered', 'managers', 'operators', 'applications', 'activity', 'system', 'guide', 'scraper'];
 
   const lightClass = (status?: string) =>
     status === 'ok'
@@ -1252,6 +1253,8 @@ export const AdminDashboard: React.FC = () => {
             </section>
           </div>
         )}
+
+        {tab === 'scraper' && <ScraperView />}
 
         {purgeModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">

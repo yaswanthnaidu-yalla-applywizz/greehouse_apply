@@ -9,6 +9,7 @@ import { TetrominoLoader } from './TetrominoLoader.js';
 import { DevFilteredView } from './DevFilteredView.js';
 import { AnalysisView } from './AnalysisView.js';
 import { DevCandidateVolumeView } from './DevCandidateVolumeView.js';
+import { ScraperView } from './ScraperView.js';
 
 interface DevHealthProbe {
   name: string;
@@ -172,7 +173,7 @@ function lightClass(status?: string): string {
 export const DevDashboard: React.FC = () => {
   const { token, loading: authLoading, isAuthorized, signOut } = useRequireRole(['dev']);
 
-  const [tab, setTab] = useState<'system' | 'runs' | 'analysis' | 'errors' | 'diagnostics' | 'filtered' | 'candidates' | 'queue' | 'integrations' | 'debugger' | 'guide'>('system');
+  const [tab, setTab] = useState<'system' | 'runs' | 'analysis' | 'errors' | 'diagnostics' | 'filtered' | 'candidates' | 'queue' | 'integrations' | 'debugger' | 'guide' | 'scraper'>('system');
   const [date, setDate] = useState<string>(getTodayIST);
   const [statsRange, setStatsRange] = useState<'day' | 'week' | 'month' | 'lifetime' | 'custom'>('day');
   const [customFrom, setCustomFrom] = useState<string>(getTodayIST);
@@ -356,8 +357,8 @@ export const DevDashboard: React.FC = () => {
     );
   }
 
-  const tabs: Array<'system' | 'runs' | 'analysis' | 'errors' | 'diagnostics' | 'filtered' | 'candidates' | 'queue' | 'integrations' | 'debugger' | 'guide'> =
-    ['system', 'runs', 'analysis', 'errors', 'diagnostics', 'filtered', 'candidates', 'queue', 'integrations', 'debugger', 'guide'];
+  const tabs: Array<'system' | 'runs' | 'analysis' | 'errors' | 'diagnostics' | 'filtered' | 'candidates' | 'queue' | 'integrations' | 'debugger' | 'guide' | 'scraper'> =
+    ['system', 'runs', 'analysis', 'errors', 'diagnostics', 'filtered', 'candidates', 'queue', 'integrations', 'debugger', 'guide', 'scraper'];
   const app = debug?.application;
   const timeline = (debug?.timeline && debug.timeline.length > 0)
     ? debug.timeline
@@ -879,6 +880,8 @@ export const DevDashboard: React.FC = () => {
             </section>
           </div>
         )}
+
+        {tab === 'scraper' && <ScraperView />}
       </div>
     </main>
   );

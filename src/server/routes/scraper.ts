@@ -1,8 +1,31 @@
 import { Router, Request, Response } from 'express';
-import { scrapeGreenhouse } from '../../../scraper/greenhouse/greenhouseScraper.js';
-import { scrapeAshby } from '../../../scraper/ashby/ashbyScraper.js';
-import type { ScrapedJob, ScrapeFilterOptions, ScraperProgress } from '../../../scraper/shared/types.js';
-import { getCsvHeaders, normalizeJobToCsvRow } from '../../../scraper/shared/filterEngine.js';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { ScrapedJob, ScrapeFilterOptions, ScraperProgress } from '../../types/scraper.js';
+
+function escapeCsv(val?: string | number | boolean | null): string {
+  if (val === null || val === undefined) return '""';
+  return `"${String(val).replace(/"/g, '""')}"`;
+}
+
+function jobToCsv(job: ScrapedJob): string {
+  return [
+    escapeCsv(job.id),
+    escapeCsv(job.ats),
+    escapeCsv(job.companyName),
+    escapeCsv(job.companyToken),
+    escapeCsv(job.title),
+    escapeCsv(job.location),
+    escapeCsv(job.isRemote ?? false),
+    escapeCsv(job.department),
+    escapeCsv(job.employmentType),
+    escapeCsv(job.seniority),
+    escapeCsv(job.compensation),
+    escapeCsv(job.jobUrl),
+    escapeCsv(job.applyUrl),
+    escapeCsv(job.updatedAt)
+  ].join(',');
+}
 
 class ScraperRunner {
   private progress: ScraperProgress = {
@@ -67,12 +90,20 @@ class ScraperRunner {
       startedAt: new Date().toISOString()
     };
 
-    // Run asynchronously
     (async () => {
       try {
         const jobs: ScrapedJob[] = [];
 
         if (ats === 'greenhouse' || ats === 'both') {
+          const ghModulePath = pathToFileURL(path.resolve('scraper/greenhouse/greenhouseScraper.ts')).href;
+          const { scrapeGreenhouse } = (await import(ghModulePath)) as {
+            scrapeGreenhouse: (
+              opts: ScrapeFilterOptions,
+              onProgress: (scanned: number, total: number, matched: number, comp?: string) => void,
+              signal?: AbortSignal
+            ) => Promise<ScrapedJob[]>;
+          };
+
           const ghJobs = await scrapeGreenhouse(
             options,
             (scanned, total, matched, comp) => {
@@ -89,6 +120,15 @@ class ScraperRunner {
         if ((ats === 'ashby' || ats === 'both') && !this.abortController?.signal.aborted) {
           const prevScanned = this.progress.companiesScanned;
           const prevTotal = this.progress.totalCompanies;
+          const ashbyModulePath = pathToFileURL(path.resolve('scraper/ashby/ashbyScraper.ts')).href;
+          const { scrapeAshby } = (await import(ashbyModulePath)) as {
+            scrapeAshby: (
+              opts: ScrapeFilterOptions,
+              onProgress: (scanned: number, total: number, matched: number, comp?: string) => void,
+              signal?: AbortSignal
+            ) => Promise<ScrapedJob[]>;
+          };
+
           const ashbyJobs = await scrapeAshby(
             options,
             (scanned, total, matched, comp) => {
@@ -155,7 +195,8 @@ scraperRouter.get('/download', (req: Request, res: Response) => {
   } else {
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    const csvContent = [getCsvHeaders(), ...jobs.map(normalizeJobToCsvRow)].join('\n');
+    const headers = 'id,ats,company_name,company_token,title,location,is_remote,department,employment_type,seniority,compensation,job_url,apply_url,updated_at';
+    const csvContent = [headers, ...jobs.map(jobToCsv)].join('\n');
     return res.send(csvContent);
   }
 });
