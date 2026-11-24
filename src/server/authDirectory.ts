@@ -42,25 +42,51 @@ export async function listAuthDirectory(force = false): Promise<AuthDirectoryUse
   const users: AuthDirectoryUser[] = [];
   try {
     const supabase = getDbClient();
-    let page = 1;
-    while (page <= 20) {
-      const { data, error } = await supabase.auth.admin.listUsers({ page, perPage: 200 });
-      if (error) throw error;
-      const batch = data?.users || [];
-      for (const user of batch) {
-        const email = (user.email || '').trim().toLowerCase();
+
+    // Query gh_users directly (covers both AWS Postgres and sandbox)
+    const { data: ghUsers } = await supabase
+      .from('gh_users')
+      .select('id, email, name, role, last_sign_in_at, created_at')
+      .order('email', { ascending: true });
+
+    if (ghUsers && ghUsers.length > 0) {
+      for (const u of ghUsers) {
+        const email = (u.email || '').trim().toLowerCase();
         if (!email) continue;
         users.push({
-          id: user.id,
+          id: u.id || email,
           email,
-          displayName: displayNameFromMetadata(user),
+          displayName: u.name || email.split('@')[0] || 'Unknown',
           role: resolveRoleFromEmail(email),
-          lastSignInAt: user.last_sign_in_at || null,
-          createdAt: user.created_at || null,
+          lastSignInAt: u.last_sign_in_at || null,
+          createdAt: u.created_at || null,
         });
       }
-      if (batch.length < 200) break;
-      page += 1;
+      directoryCache = { at: Date.now(), users };
+      return users;
+    }
+
+    if ((supabase as any)?.auth?.admin?.listUsers) {
+      let page = 1;
+      while (page <= 20) {
+        const { data, error } = await (supabase as any).auth.admin.listUsers({ page, perPage: 200 });
+        if (error) throw error;
+        const batch = data?.users || [];
+        for (const user of batch) {
+          const email = (user.email || '').trim().toLowerCase();
+          if (!email) continue;
+          users.push({
+            id: user.id,
+            email,
+            displayName: displayNameFromMetadata(user),
+            role: resolveRoleFromEmail(email),
+            lastSignInAt: user.last_sign_in_at || null,
+            createdAt: user.created_at || null,
+          });
+        }
+        if (batch.length < 200) break;
+        page += 1;
+      }
     }
   } catch (err: any) {
     log.warn(`[Auth Directory] listUsers failed: ${err?.message}`);

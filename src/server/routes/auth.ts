@@ -10,9 +10,7 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { createClient } from '@supabase/supabase-js';
-import QRCode from 'qrcode';
-import { getDbClient, getSupabaseServerApiKey, isSupabaseConfigured } from '../../db/client.js';
+import { getDbClient, isSupabaseConfigured } from '../../db/client.js';
 import { config } from '../../config/env.js';
 import { sendOtpEmail } from '../../services/azureEmail.js';
 import { checkOtpCooldown, generateAndStoreOtp, verifyStoredOtp } from '../../services/otpStore.js';
@@ -23,24 +21,16 @@ import { syncDashboardUserAfterSignIn } from '../../services/operatorManagerMapp
 import { getDashboardUserByEmail } from '../../db/users.js';
 import { findAuthUserByEmail } from '../authUserLookup.js';
 import { normalizeAppRole } from './requireRole.js';
+import {
+  verifyTotp,
+  generateTotpEnrollment,
+  issueUserJwt,
+  verifyUserJwt,
+} from '../services/nativeAuthService.js';
 
 const log = createLogger('Auth');
 
 export const authRouter = Router();
-
-/**
- * Ephemeral Supabase client for user OTP/session verification.
- * Never uses getDbClient() singleton to prevent poisoning server service_role privileges with user session JWTs.
- */
-function createEphemeralAuthClient() {
-  const url = (config.SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
-  return createClient(url, getSupabaseServerApiKey(), {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
-  });
-}
 
 const AUTHORIZED_EMAILS_API = config.AUTHORIZED_EMAILS_API || 'https://applywizz-ca-management.vercel.app/api/ca/emails';
 
@@ -168,33 +158,6 @@ export function tokensFromAuthPayload(
     sessionTtlSeconds: sessionTtlForRole(role),
     sessionLoginAt: loginAt,
   };
-}
-
-async function refreshSupabaseSession(
-  refreshToken: string,
-  role?: AppRole | string | null,
-  sessionLoginAt?: number,
-): Promise<{
-  token: string;
-  refreshToken: string | null;
-  expiresIn: number;
-  sessionTtlSeconds: number;
-  sessionLoginAt: number;
-}> {
-  const res = await fetch(`${config.SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
-    method: 'POST',
-    headers: {
-      apikey: getSupabaseServerApiKey(),
-      Authorization: `Bearer ${getSupabaseServerApiKey()}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ refresh_token: refreshToken }),
-  });
-  const data: any = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.msg || data.error_description || data.error || 'Session refresh failed.');
-  }
-  return tokensFromAuthPayload(data, undefined, role, sessionLoginAt);
 }
 
 /** Org-wide operator access (ingest, hydrate, no CA filter). Missing email is never admin. */
@@ -543,7 +506,7 @@ authRouter.post('/verify-signup-otp', async (req: Request, res: Response): Promi
 
   try {
     if (!isSupabaseConfigured()) {
-      res.status(500).json({ error: 'Supabase is not configured on the server.' });
+      res.status(500).json({ error: 'Database is not configured on the server.' });
       return;
     }
 
@@ -554,144 +517,47 @@ authRouter.post('/verify-signup-otp', async (req: Request, res: Response): Promi
       return;
     }
 
+    const { secret, uri, qrCode } = await generateTotpEnrollment(normalizedEmail);
+
     const supabase = getDbClient();
-    const { user: foundUser, error: lookupError } = await findAuthUserByEmail(normalizedEmail);
-    if (lookupError) {
-      res.status(500).json({ error: 'Failed to query user records.' });
-      return;
-    }
-    let user = foundUser;
+    const existing = await getDashboardUserByEmail(normalizedEmail);
+    const userId = (existing as any)?.id || crypto.randomUUID();
 
-    if (!user) {
-      const { data: newUser, error: createError } = await supabase.auth.admin.createUser({
+    await supabase.from('gh_users').upsert(
+      {
+        id: userId,
         email: normalizedEmail,
-        email_confirm: true,
-      });
-      if (createError || !newUser?.user) {
-        res.status(500).json({ error: createError?.message || 'Failed to provision user account.' });
-        return;
-      }
-      user = newUser.user;
-      void insertAuditEvent({
-        actorEmail: normalizedEmail,
-        actorRole: resolveRoleFromEmail(normalizedEmail),
-        action: 'signup',
-        targetType: 'user',
-        targetId: user.id,
-      });
-    }
-
-    // 3. Generate authenticated session via magiclink on backend
-    const { data: linkData, error: linkError } = await supabase.auth.admin.generateLink({
-      type: 'magiclink',
-      email: normalizedEmail,
-    });
-
-    if (linkError || !linkData?.properties?.email_otp) {
-      res.status(500).json({ error: 'Failed to establish authentication session for MFA setup.' });
-      return;
-    }
-
-    const ephemeralAuth = createEphemeralAuthClient();
-    const { data: sessionData, error: sessionError } = await ephemeralAuth.auth.verifyOtp({
-      email: normalizedEmail,
-      token: linkData.properties.email_otp,
-      type: 'magiclink',
-    });
-
-    if (sessionError || !sessionData?.session?.access_token) {
-      res.status(500).json({ error: sessionError?.message || 'Failed to authenticate session.' });
-      return;
-    }
-
-    const token = sessionData.session.access_token;
-
-    // Clean up any stale unverified factors for this user from aborted attempts
-    try {
-      const { data: factorList } = await supabase.auth.admin.mfa.listFactors({ userId: user.id });
-      if (factorList?.factors) {
-        for (const factor of factorList.factors) {
-          if (factor.status === 'unverified') {
-            await supabase.auth.admin.mfa.deleteFactor({ id: factor.id, userId: user.id });
-          }
-        }
-      }
-    } catch (cleanupErr: any) {
-      log.warn('[Auth] Stale unverified factor cleanup skipped:', cleanupErr?.message);
-    }
-
-    // 4. Enroll Microsoft Authenticator (TOTP)
-    const enrollRes = await fetch(`${config.SUPABASE_URL}/auth/v1/factors`, {
-      method: 'POST',
-      headers: {
-        apikey: getSupabaseServerApiKey(),
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
+        name: existing?.name || normalizedEmail.split('@')[0],
+        role: existing?.role || resolveRoleFromEmail(normalizedEmail),
+        totp_secret: secret,
+        totp_verified: false,
+        updated_at: new Date().toISOString(),
       },
-      body: JSON.stringify({
-        friendly_name: 'Microsoft Authenticator',
-        factor_type: 'totp',
-        issuer: 'ApplyWizz Greenhouse',
-      }),
+      { onConflict: 'email' }
+    );
+
+    void insertAuditEvent({
+      actorEmail: normalizedEmail,
+      actorRole: resolveRoleFromEmail(normalizedEmail),
+      action: 'signup',
+      targetType: 'user',
+      targetId: userId,
     });
 
-    const enrollData: any = await enrollRes.json();
-    if (!enrollRes.ok) {
-      res.status(enrollRes.status).json({
-        error: enrollData.msg || enrollData.error_description || 'Failed to initiate Microsoft Authenticator enrollment.',
-      });
-      return;
-    }
-
-    // Generate standard high-contrast QR code image (PNG data URI) from the totp URI
-    const totpUri = enrollData.totp?.uri || enrollData.uri || '';
-    let qrCode = '';
-    if (totpUri) {
-      try {
-        qrCode = await QRCode.toDataURL(totpUri, {
-          errorCorrectionLevel: 'M',
-          margin: 4,
-          width: 256,
-          color: {
-            dark: '#000000',
-            light: '#ffffff',
-          },
-        });
-      } catch (qrErr: any) {
-        log.warn('[Auth] Failed to generate PNG QR code with QRCode lib, falling back to raw SVG:', qrErr?.message);
-      }
-    }
-
-    // Fallback to Supabase raw SVG if QRCode generation failed
-    if (!qrCode) {
-      const rawQr = enrollData.totp?.qr_code || enrollData.qr_code || '';
-      if (typeof rawQr === 'string' && rawQr.trim().length > 0) {
-        let trimmedQr = rawQr.trim();
-        if (!trimmedQr.startsWith('data:')) {
-          if (trimmedQr.includes('<svg')) {
-            if (!trimmedQr.includes('xmlns=')) {
-              trimmedQr = trimmedQr.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
-            }
-            const base64Svg = Buffer.from(trimmedQr, 'utf-8').toString('base64');
-            qrCode = `data:image/svg+xml;base64,${base64Svg}`;
-          } else {
-            qrCode = `data:image/svg+xml;utf-8,${encodeURIComponent(trimmedQr)}`;
-          }
-        } else {
-          qrCode = trimmedQr;
-        }
-      }
-    }
+    const tempSession = issueUserJwt(
+      { id: userId, email: normalizedEmail, role: 'operator' },
+      config.JWT_SECRET
+    );
 
     res.json({
       success: true,
       email: normalizedEmail,
-      tempToken: token,
-      factorId: enrollData.id,
+      tempToken: tempSession.token,
+      factorId: 'totp',
       qrCode,
-      secret: enrollData.totp?.secret || enrollData.secret,
-      uri: enrollData.totp?.uri || enrollData.uri,
-      user: sessionData.user || user,
+      secret,
+      uri,
+      user: { id: userId, email: normalizedEmail },
     });
   } catch (err: any) {
     log.error('[Auth] verify-signup-otp error:', err.message);
@@ -715,13 +581,19 @@ authRouter.post('/login', async (req: Request, res: Response): Promise<void> => 
 
   try {
     if (!isSupabaseConfigured()) {
-      res.status(500).json({ error: 'Supabase is not configured on the server.' });
+      res.status(500).json({ error: 'Database is not configured on the server.' });
       return;
     }
 
     const supabase = getDbClient();
 
-    const { user, error: lookupError } = await findAuthUserByEmail(normalizedEmail);
+    // 1. Look up user in gh_users
+    const { data: user, error: lookupError } = await supabase
+      .from('gh_users')
+      .select('*')
+      .eq('email', normalizedEmail)
+      .maybeSingle();
+
     if (lookupError) {
       res.status(500).json({ error: 'Failed to query user records.' });
       return;
@@ -733,13 +605,7 @@ authRouter.post('/login', async (req: Request, res: Response): Promise<void> => 
     }
 
     // 2. Query user's enrolled MFA factors
-    const factorsRes = await (supabase.auth.admin as any)._listFactors({ userId: user.id });
-    const factors = factorsRes?.data?.factors || [];
-    const verifiedTotp = factors.find(
-      (f: any) => f.factor_type === 'totp' && f.status === 'verified'
-    );
-
-    if (!verifiedTotp) {
+    if (!user.totp_secret || !user.totp_verified) {
       res.status(403).json({
         error: 'Microsoft Authenticator is not configured for this account. Please sign up to link your authenticator.',
       });
@@ -750,82 +616,24 @@ authRouter.post('/login', async (req: Request, res: Response): Promise<void> => 
     if (!code || typeof code !== 'string' || code.trim().length === 0) {
       res.json({
         mfaRequired: true,
-        factorId: verifiedTotp.id,
+        factorId: 'totp',
         user: {
-          id: user.id,
+          id: user.id || user.email,
           email: user.email,
         },
       });
       return;
     }
 
-    // 4. Authenticate and challenge factor
+    // 4. Authenticate TOTP code
     const cleanCode = code.trim().replace(/\D/g, '');
     if (cleanCode.length !== 6) {
       res.status(400).json({ error: 'Please enter a valid 6-digit authenticator code.' });
       return;
     }
 
-    // Create backend session for factor verification
-    const { data: linkData, error: linkError } = await supabase.auth.admin.generateLink({
-      type: 'magiclink',
-      email: normalizedEmail,
-    });
-
-    if (linkError || !linkData?.properties?.email_otp) {
-      res.status(500).json({ error: 'Failed to prepare authentication challenge.' });
-      return;
-    }
-
-    const ephemeralAuth = createEphemeralAuthClient();
-    const { data: sessionData, error: sessionError } = await ephemeralAuth.auth.verifyOtp({
-      email: normalizedEmail,
-      token: linkData.properties.email_otp,
-      type: 'magiclink',
-    });
-
-    if (sessionError || !sessionData?.session?.access_token) {
-      res.status(500).json({ error: sessionError?.message || 'Failed to authenticate session.' });
-      return;
-    }
-
-    const tempToken = sessionData.session.access_token;
-
-    // Challenge factor
-    const challengeRes = await fetch(`${config.SUPABASE_URL}/auth/v1/factors/${verifiedTotp.id}/challenge`, {
-      method: 'POST',
-      headers: {
-        apikey: getSupabaseServerApiKey(),
-        Authorization: `Bearer ${tempToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({}),
-    });
-
-    const challengeData: any = await challengeRes.json();
-    if (!challengeRes.ok) {
-      res.status(challengeRes.status).json({
-        error: challengeData.msg || challengeData.error_description || 'Failed to challenge Authenticator.',
-      });
-      return;
-    }
-
-    // Verify challenge
-    const verifyRes = await fetch(`${config.SUPABASE_URL}/auth/v1/factors/${verifiedTotp.id}/verify`, {
-      method: 'POST',
-      headers: {
-        apikey: getSupabaseServerApiKey(),
-        Authorization: `Bearer ${tempToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        challenge_id: challengeData.id,
-        code: cleanCode,
-      }),
-    });
-
-    const verifyData: any = await verifyRes.json();
-    if (!verifyRes.ok) {
+    const isValid = verifyTotp(cleanCode, user.totp_secret);
+    if (!isValid) {
       res.status(401).json({
         error: 'Invalid authenticator code. Please check Microsoft Authenticator and try again.',
       });
@@ -835,23 +643,31 @@ authRouter.post('/login', async (req: Request, res: Response): Promise<void> => 
     const { normalizedEmail: signInEmail, role } = await resolveSignInRoleForEmail(normalizedEmail);
     logAuthRoleResolved(signInEmail, role);
     const isAdmin = role === 'dev' || role === 'admin';
+
+    // Update last sign in
+    await supabase.from('gh_users').update({
+      last_sign_in_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }).eq('email', normalizedEmail);
+
+    const userId = user.id || user.email;
     const { allowedCandidateIds, workHistoryUnreachable } = await finalizeSuccessfulSignIn({
       normalizedEmail: signInEmail,
       role,
-      userId: user.id,
-      authUser: verifyData.user || user,
+      userId,
+      authUser: user,
     });
 
-    const sessionUser = attachResolvedRole(
-      verifyData.user || { id: user.id, email: user.email },
-      signInEmail,
-      role
-    );
+    const session = issueUserJwt({ id: userId, email: signInEmail, role }, config.JWT_SECRET);
 
     res.json({
       success: true,
-      ...tokensFromAuthPayload(verifyData, tempToken, role),
-      user: sessionUser,
+      token: session.token,
+      refreshToken: session.token,
+      expiresIn: session.expiresIn,
+      sessionTtlSeconds: session.sessionTtlSeconds,
+      sessionLoginAt: session.sessionLoginAt,
+      user: { id: userId, email: signInEmail, role },
       role,
       homePath: homePathForRole(role),
       allowedCandidateIds,
@@ -876,59 +692,28 @@ authRouter.post('/mfa/enroll', async (req: Request, res: Response): Promise<void
   }
 
   const token = authHeader.split(' ')[1];
+  const decoded = verifyUserJwt(token, config.JWT_SECRET);
+  if (!decoded) {
+    res.status(401).json({ error: 'Unauthorized: Invalid session token.' });
+    return;
+  }
 
   try {
-    const { config } = await import('../../config/env.js');
+    const { secret, uri, qrCode } = await generateTotpEnrollment(decoded.email);
 
-    const enrollRes = await fetch(`${config.SUPABASE_URL}/auth/v1/factors`, {
-      method: 'POST',
-      headers: {
-        apikey: getSupabaseServerApiKey(),
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        friendly_name: 'Microsoft Authenticator',
-        factor_type: 'totp',
-        issuer: 'ApplyWizz Greenhouse',
-      }),
-    });
-
-    const data: any = await enrollRes.json();
-
-    if (!enrollRes.ok) {
-      res.status(enrollRes.status).json({ error: data.msg || data.error_description || data.error || 'MFA enrollment failed.' });
-      return;
-    }
-
-    const totpUri = data.totp?.uri || data.uri || '';
-    let qrCode = '';
-    if (totpUri) {
-      try {
-        qrCode = await QRCode.toDataURL(totpUri, {
-          errorCorrectionLevel: 'M',
-          margin: 4,
-          width: 256,
-          color: {
-            dark: '#000000',
-            light: '#ffffff',
-          },
-        });
-      } catch (qrErr: any) {
-        log.warn('[Auth] Failed to generate PNG QR code with QRCode lib in /mfa/enroll:', qrErr?.message);
-      }
-    }
-
-    if (!qrCode) {
-      qrCode = data.totp?.qr_code || data.qr_code || '';
-    }
+    const supabase = getDbClient();
+    await supabase.from('gh_users').update({
+      totp_secret: secret,
+      totp_verified: false,
+      updated_at: new Date().toISOString(),
+    }).eq('email', decoded.email);
 
     res.json({
       success: true,
-      factorId: data.id,
+      factorId: 'totp',
       qrCode,
-      secret: data.totp?.secret || data.secret,
-      uri: totpUri,
+      secret,
+      uri,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'MFA enrollment failed.' });
@@ -941,87 +726,73 @@ authRouter.post('/mfa/enroll', async (req: Request, res: Response): Promise<void
  */
 authRouter.post('/mfa/verify', async (req: Request, res: Response): Promise<void> => {
   const authHeader = req.headers.authorization;
-  const { factorId, code } = req.body;
+  const { code } = req.body;
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Missing Authorization header.' });
     return;
   }
 
-  if (!factorId || !code) {
-    res.status(400).json({ error: 'factorId and 6-digit code are required.' });
+  const token = authHeader.split(' ')[1];
+  const decoded = verifyUserJwt(token, config.JWT_SECRET);
+  if (!decoded) {
+    res.status(401).json({ error: 'Invalid or expired setup token.' });
     return;
   }
 
-  const token = authHeader.split(' ')[1];
+  const cleanCode = String(code || '').trim().replace(/\D/g, '');
+  if (cleanCode.length !== 6) {
+    res.status(400).json({ error: 'Please enter a valid 6-digit authenticator code.' });
+    return;
+  }
 
   try {
-    const { config } = await import('../../config/env.js');
+    const supabase = getDbClient();
+    const { data: user } = await supabase
+      .from('gh_users')
+      .select('*')
+      .eq('email', decoded.email)
+      .maybeSingle();
 
-    // 1. Challenge factor
-    const challengeRes = await fetch(`${config.SUPABASE_URL}/auth/v1/factors/${factorId}/challenge`, {
-      method: 'POST',
-      headers: {
-        apikey: getSupabaseServerApiKey(),
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({}),
-    });
-
-    const challengeData: any = await challengeRes.json();
-    if (!challengeRes.ok) {
-      res.status(challengeRes.status).json({
-        error: challengeData.msg || challengeData.error_description || challengeData.message || 'Failed to create MFA challenge.',
-      });
+    if (!user || !user.totp_secret) {
+      res.status(400).json({ error: 'MFA enrollment not initialized. Please request signup code again.' });
       return;
     }
 
-    // 2. Verify challenge
-    const verifyRes = await fetch(`${config.SUPABASE_URL}/auth/v1/factors/${factorId}/verify`, {
-      method: 'POST',
-      headers: {
-        apikey: getSupabaseServerApiKey(),
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        challenge_id: challengeData.id,
-        code: String(code).trim(),
-      }),
-    });
-
-    const verifyData: any = await verifyRes.json();
-    if (!verifyRes.ok) {
-      res.status(verifyRes.status).json({
-        error: verifyData.msg || verifyData.error_description || verifyData.message || 'Invalid authenticator code. Please check your app.',
-      });
+    const isValid = verifyTotp(cleanCode, user.totp_secret);
+    if (!isValid) {
+      res.status(401).json({ error: 'Invalid authenticator code. Please check your app.' });
       return;
     }
 
-    const { normalizedEmail: userEmail, role } = await resolveSignInRoleForEmail(
-      verifyData.user?.email || ''
-    );
+    await supabase.from('gh_users').update({
+      totp_verified: true,
+      totp_enrolled_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }).eq('email', decoded.email);
+
+    const { normalizedEmail: userEmail, role } = await resolveSignInRoleForEmail(decoded.email);
     logAuthRoleResolved(userEmail, role);
     const isAdmin = role === 'dev' || role === 'admin';
-    let allowedCandidateIds: string[] = [];
-    let workHistoryUnreachable = false;
 
-    if (userEmail && verifyData.user?.id) {
-      const finalized = await finalizeSuccessfulSignIn({
-        normalizedEmail: userEmail,
-        role,
-        userId: verifyData.user.id,
-        authUser: verifyData.user,
-      });
-      allowedCandidateIds = finalized.allowedCandidateIds;
-      workHistoryUnreachable = finalized.workHistoryUnreachable;
-    }
+    const userId = user.id || user.email;
+    const { allowedCandidateIds, workHistoryUnreachable } = await finalizeSuccessfulSignIn({
+      normalizedEmail: userEmail,
+      role,
+      userId,
+      authUser: user,
+    });
+
+    const session = issueUserJwt({ id: userId, email: userEmail, role }, config.JWT_SECRET);
 
     res.json({
       success: true,
-      ...tokensFromAuthPayload(verifyData, token, role),
-      user: attachResolvedRole(verifyData.user || { email: userEmail }, userEmail),
+      token: session.token,
+      refreshToken: session.token,
+      expiresIn: session.expiresIn,
+      sessionTtlSeconds: session.sessionTtlSeconds,
+      sessionLoginAt: session.sessionLoginAt,
+      user: { id: userId, email: userEmail, role },
       role,
       homePath: homePathForRole(role),
       allowedCandidateIds,
@@ -1029,16 +800,17 @@ authRouter.post('/mfa/verify', async (req: Request, res: Response): Promise<void
       isAdmin,
     });
   } catch (err: any) {
+    log.error('[Auth] MFA verify error:', err.message);
     res.status(500).json({ error: err.message || 'MFA verification failed.' });
   }
 });
 
 /**
  * POST /api/auth/refresh
- * Rotates a Supabase refresh_token into a new access token. Session cap is 6 hours (client).
+ * Rotates a session token into a fresh JWT.
  */
 authRouter.post('/refresh', async (req: Request, res: Response): Promise<void> => {
-  const refreshToken =
+  const token =
     (typeof req.body?.refreshToken === 'string' && req.body.refreshToken.trim()) ||
     (typeof req.body?.refresh_token === 'string' && req.body.refresh_token.trim()) ||
     '';
@@ -1046,30 +818,19 @@ authRouter.post('/refresh', async (req: Request, res: Response): Promise<void> =
   const rawLoginAt = req.body?.sessionLoginAt ?? req.body?.session_login_at;
   const sessionLoginAt = typeof rawLoginAt === 'number' ? rawLoginAt : Number(rawLoginAt) || 0;
 
-  if (!refreshToken) {
+  if (!token) {
     res.status(400).json({ error: 'refreshToken is required.' });
     return;
   }
 
   try {
-    if (!isSupabaseConfigured()) {
-      res.status(500).json({ error: 'Supabase is not configured on the server.' });
-      return;
-    }
-
-    const tokens = await refreshSupabaseSession(refreshToken, undefined, sessionLoginAt);
-    if (!tokens.token) {
+    const decoded = verifyUserJwt(token, config.JWT_SECRET);
+    if (!decoded) {
       res.status(401).json({ error: 'Unauthorized: Invalid or expired session token.' });
       return;
     }
 
-    // Determine user role from refreshed token to enforce role-specific session policy
-    const supabase = getDbClient();
-    const { data: userData } = await supabase.auth.getUser(tokens.token);
-    const user = userData?.user;
-    const appMeta = user?.app_metadata as Record<string, unknown> | undefined;
-    const jwtRole = appMeta?.role ?? (user as { role?: unknown })?.role;
-    const role = resolveEffectiveAppRole(user?.email, jwtRole);
+    const role = resolveEffectiveAppRole(decoded.email, decoded.role);
 
     // Operator hard cap enforcement: 8 hours (28,800s) from login
     if (role === 'operator' && sessionLoginAt > 0) {
@@ -1083,13 +844,19 @@ authRouter.post('/refresh', async (req: Request, res: Response): Promise<void> =
       }
     }
 
-    // Attach role-specific TTL to response
-    const roleTtlSeconds = sessionTtlForRole(role);
+    const session = issueUserJwt(
+      { id: decoded.id, email: decoded.email, role },
+      config.JWT_SECRET,
+      sessionLoginAt
+    );
+
     res.json({
       success: true,
-      ...tokens,
-      sessionTtlSeconds: roleTtlSeconds,
-      sessionLoginAt: sessionLoginAt > 0 ? sessionLoginAt : tokens.sessionLoginAt,
+      token: session.token,
+      refreshToken: session.token,
+      expiresIn: session.expiresIn,
+      sessionTtlSeconds: session.sessionTtlSeconds,
+      sessionLoginAt: session.sessionLoginAt,
       role,
     });
   } catch (err: any) {
