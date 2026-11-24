@@ -56,8 +56,11 @@ export async function scrapeAshby(
       const url = `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(slug)}?includeCompensation=true`;
 
       try {
+        const reqSignal = abortSignal
+          ? AbortSignal.any([abortSignal, AbortSignal.timeout(6000)])
+          : AbortSignal.timeout(6000);
         const res = await fetch(url, {
-          signal: abortSignal ? AbortSignal.timeout(10000) : undefined,
+          signal: reqSignal,
           headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
         });
 

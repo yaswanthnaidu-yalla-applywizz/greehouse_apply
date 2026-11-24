@@ -10,7 +10,11 @@ export function matchesFilter(job: ScrapedJob, options: ScrapeFilterOptions): bo
   if (options.keywords && options.keywords.length > 0) {
     const hasKeyword = options.keywords.some(kw => {
       const clean = kw.trim().toLowerCase();
-      return clean && titleLower.includes(clean);
+      if (!clean) return false;
+      if (clean.length <= 2) {
+        return new RegExp(`\\b${clean}\\b`, 'i').test(titleLower);
+      }
+      return titleLower.includes(clean);
     });
     if (!hasKeyword) return false;
   }
@@ -19,7 +23,11 @@ export function matchesFilter(job: ScrapedJob, options: ScrapeFilterOptions): bo
   if (options.excludeKeywords && options.excludeKeywords.length > 0) {
     const hasExcluded = options.excludeKeywords.some(kw => {
       const clean = kw.trim().toLowerCase();
-      return clean && titleLower.includes(clean);
+      if (!clean) return false;
+      if (clean.length <= 2) {
+        return new RegExp(`\\b${clean}\\b`, 'i').test(titleLower);
+      }
+      return titleLower.includes(clean);
     });
     if (hasExcluded) return false;
   }
@@ -48,11 +56,19 @@ export function matchesFilter(job: ScrapedJob, options: ScrapeFilterOptions): bo
     const matchCountry = options.country.some(c => {
       const clean = c.trim().toLowerCase();
       if (clean === 'united states' || clean === 'us' || clean === 'usa') {
+        if (locLower.includes('india') || locLower.includes('jaipur') || locLower.includes('bangalore') || locLower.includes('bengaluru') || locLower.includes('hyderabad') || locLower.includes('pune') || locLower.includes('delhi') || locLower.includes('mumbai') || locLower.includes('noida')) {
+          return false;
+        }
         return (
           locLower.includes('united states') ||
           locLower.includes('usa') ||
           locLower.includes(', us') ||
-          /\b(ca|ny|tx|wa|fl|il|ma|co|va|nc|ga)\b/.test(locLower)
+          locLower.includes('us remote') ||
+          locLower.includes('remote - us') ||
+          locLower.includes('remote (us)') ||
+          locLower.includes('remote, us') ||
+          /\b(al|ak|az|ar|ca|co|ct|de|fl|ga|hi|id|il|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy)\b/i.test(locLower) ||
+          /(,\s*in\b|\bin,\s*|indiana)/i.test(locLower)
         );
       }
       return locLower.includes(clean);
