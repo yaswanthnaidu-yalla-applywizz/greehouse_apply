@@ -2,13 +2,23 @@ import { scrapeGreenhouse } from './greenhouse/greenhouseScraper.js';
 import { scrapeAshby } from './ashby/ashbyScraper.js';
 import type { AtsType } from './shared/types.js';
 
+function getArg(args: string[], name: string): string | undefined {
+  const withEq = args.find(a => a.startsWith(`--${name}=`));
+  if (withEq) return withEq.split('=')[1];
+  const idx = args.indexOf(`--${name}`);
+  if (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) {
+    return args[idx + 1];
+  }
+  return undefined;
+}
+
 async function runCli() {
   const args = process.argv.slice(2);
-  const atsArg = (args.find(a => a.startsWith('--ats='))?.split('=')[1] || 'both') as AtsType;
-  const kwArg = args.find(a => a.startsWith('--keywords='))?.split('=')[1] || 'software engineer, backend, full stack';
-  const hoursArg = parseInt(args.find(a => a.startsWith('--hours='))?.split('=')[1] || '24', 10);
-  const maxArg = parseInt(args.find(a => a.startsWith('--max='))?.split('=')[1] || '100', 10);
-  const countryArg = args.find(a => a.startsWith('--country='))?.split('=')[1];
+  const atsArg = (getArg(args, 'ats') || 'both') as AtsType;
+  const kwArg = getArg(args, 'keywords') || 'software engineer, backend, full stack';
+  const hoursArg = parseInt(getArg(args, 'hours') || '24', 10);
+  const maxArg = parseInt(getArg(args, 'max') || getArg(args, 'max-companies') || '100', 10);
+  const countryArg = getArg(args, 'country');
   const country = countryArg ? countryArg.split(',').map(s => s.trim()).filter(Boolean) : undefined;
 
   const keywords = kwArg.split(',').map(s => s.trim()).filter(Boolean);
