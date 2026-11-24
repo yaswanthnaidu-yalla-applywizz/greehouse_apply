@@ -52,6 +52,7 @@ import { managerRouter } from './routes/manager.js';
 import { reviewsRouter } from './routes/reviews.js';
 import { adminDashboardRouter } from './routes/adminDashboard.js';
 import { devDashboardRouter } from './routes/devDashboard.js';
+import { scraperRouter } from './routes/scraper.js';
 import { wsManager } from './ws.js';
 import { requireAuth, type AuthenticatedRequest } from './middleware/auth.js';
 import {
@@ -541,6 +542,7 @@ export function createServer(outputDir: string = config.OUTPUT_DIR): express.App
     });
   });
   app.use('/api/dev', ...devApiGuard, devDashboardRouter);
+  app.use('/api/scraper', requireAuth, scraperRouter);
 
   function validateInternalSecret(req: Request, res: Response, next: NextFunction): void {
     const secret = process.env.INTERNAL_API_SECRET;
