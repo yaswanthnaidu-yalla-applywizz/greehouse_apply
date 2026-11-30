@@ -1,3 +1,10 @@
+# Assistant Wizard local verification checkpoint (2026-11-30)
+
+- `npm run typecheck` passed; the `tests/assistant/` suite passed 74/74 with a temporary in-memory Node `os.userInfo` compatibility shim; `npm.cmd run build:dashboard` passed.
+- `docs/assistant-local-testing.md` records the disposable local fixture command and verification limits. Ollama was unavailable, so no actual local model call was made.
+- Wizard scanning remains fail-closed until Chromium egress is proven restricted at the OS network boundary. Live submission remains disabled pending durable submission-intent verification. CAPTCHA handoff remains unproven. Migrations 051/052 exist locally and remain unapplied.
+- No complete assistant E2E workflow, hosted validation, production data access, migrations, or real applications were exercised.
+
 # Current Session Update (2026-11-29/30 - Live Submission Swarm & Final DB 2 Upsert)
 
 - **Dataset Execution & Resolution**:
