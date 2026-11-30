@@ -43,6 +43,7 @@ import { upsertIngestRun } from '../db/ingestRuns.js';
 import { config } from '../config/env.js';
 import { applicationsRouter } from './routes/applications.js';
 import { submissionsRouter } from './routes/submissions.js';
+import { assistantRouter } from './routes/assistant.js';
 import { startFailureDiagnosticsRetention } from '../services/failureDiagnosticsRetention.js';
 import { startExecutiveDailyReportScheduler } from '../services/executiveDailyReport.js';
 import { authRouter, isUserAdmin, resolveRole } from './routes/auth.js';
@@ -513,6 +514,9 @@ export function createServer(outputDir: string = config.OUTPUT_DIR): express.App
 
   // Auth routes (public)
   app.use('/api/auth', authRouter);
+
+  // Durable assistant runs and owner-scoped chat events.
+  app.use('/api/assistant', assistantRouter);
 
   // Applications, field patch, dry-run, and submission routes (protected)
   app.use('/api/applications', ...operatorApiGuard, submissionsRouter);
