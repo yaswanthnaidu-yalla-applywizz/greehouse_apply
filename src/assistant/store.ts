@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getDbClient } from '../db/client.js';
-import { canTransitionAssistantRun, isTerminalAssistantRunState, type AssistantRun, type AssistantRunState, type AssistantStore } from './types.js';
+import { canTransitionAssistantRun, isTerminalAssistantRunState, type AssistantRecoveryClaim, type AssistantRun, type AssistantRunState, type AssistantStore } from './types.js';
 
 type DbRun = {
   id: string; owner_id: string; owner_role: 'admin' | 'dev'; action: AssistantRun['action'];
@@ -148,6 +148,43 @@ export function createAssistantStore(client: SupabaseClient = getDbClient()): As
         p_actor_id: event.actorId, p_event_type: event.type, p_payload: event.payload ?? {},
       });
       fail(error, 'update progress');
+      const row = rpcValue<DbRun>(data);
+      return row ? toRun(row) : null;
+    },
+
+    async claimRecovery(runId, ownerId, expectedVersion, actorId) {
+      const { data, error } = await client.rpc('assistant_claim_submission_recovery', {
+        p_run_id: runId, p_owner_id: ownerId, p_expected_version: expectedVersion, p_actor_id: actorId,
+      });
+      fail(error, 'claim submission recovery');
+      const value = rpcValue<{ run: DbRun; claim_token: string; phase: 'inspect' | 'dispatch' }>(data);
+      if (!value?.run || !value.claim_token || !['inspect', 'dispatch'].includes(value.phase)) return null;
+      const claim: AssistantRecoveryClaim = { run: toRun(value.run), token: value.claim_token, phase: value.phase };
+      return claim;
+    },
+
+    async beginRecoveryDispatch(runId, ownerId, expectedVersion, token) {
+      const { data, error } = await client.rpc('assistant_begin_recovery_dispatch', {
+        p_run_id: runId, p_owner_id: ownerId, p_expected_version: expectedVersion, p_claim_token: token,
+      });
+      fail(error, 'begin recovery dispatch');
+      return rpcValue<boolean>(data) === true;
+    },
+
+    async isRecoveryDispatchCurrent(runId, ownerId, expectedVersion, token) {
+      const { data, error } = await client.rpc('assistant_recovery_dispatch_is_current', {
+        p_run_id: runId, p_owner_id: ownerId, p_expected_version: expectedVersion, p_claim_token: token,
+      });
+      fail(error, 'check recovery dispatch claim');
+      return rpcValue<boolean>(data) === true;
+    },
+
+    async finishRecovery(runId, ownerId, expectedVersion, token, outcome, actorId, payload) {
+      const { data, error } = await client.rpc('assistant_finish_submission_recovery', {
+        p_run_id: runId, p_owner_id: ownerId, p_expected_version: expectedVersion,
+        p_claim_token: token, p_outcome: outcome, p_actor_id: actorId, p_payload: payload,
+      });
+      fail(error, 'finish submission recovery');
       const row = rpcValue<DbRun>(data);
       return row ? toRun(row) : null;
     },

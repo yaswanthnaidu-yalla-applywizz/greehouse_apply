@@ -5,6 +5,7 @@ import { upsertAnswerConfirmed, upsertReservedAnswerConfirmed, type QABankRow } 
 import type { CandidateJobApplication, ScannedField, ScannedJobTemplate } from '../../src/types/index.js';
 import { generateFingerprint } from '../../src/resolver/fingerprint.js';
 import { createWizardService } from '../../src/assistant/wizard.js';
+import { createWizardSubmissionService } from '../../src/assistant/submission.js';
 import { canTransitionAssistantRun, type AssistantRun, type AssistantRunEvent, type AssistantRunState, type AssistantStore } from '../../src/assistant/types.js';
 import { AnswerResolver } from '../../src/resolver/answerResolver.js';
 
@@ -127,6 +128,11 @@ class MemoryStore implements AssistantStore {
     await this.appendEvent(runId, ownerId, event.actorId, event.type, event.payload ?? {});
     return updated;
   }
+
+  async claimRecovery(): Promise<null> { return null; }
+  async beginRecoveryDispatch(): Promise<boolean> { return false; }
+  async isRecoveryDispatchCurrent(): Promise<boolean> { return false; }
+  async finishRecovery(): Promise<null> { return null; }
 }
 
 function dependencies(store: MemoryStore, overrides: Partial<Parameters<typeof createWizardService>[0]> = {}) {
@@ -217,7 +223,20 @@ test('resolution reuses the existing resolver seam and saves a supplied answer b
   const events = await store.listEvents(run.id, OWNER);
   assert.equal(events?.filter((event) => event.type === 'resolution_ready').length, 2);
   const resolutionEvents = events?.filter((event) => event.type === 'resolution_ready') ?? [];
-  assert.deepEqual((resolutionEvents[resolutionEvents.length - 1].payload as { unresolvedRequiredFingerprints: string[] }).unresolvedRequiredFingerprints, []);
+  const finalResolution = resolutionEvents[resolutionEvents.length - 1].payload as { unresolvedRequiredFingerprints: string[]; jobUrl: string };
+  assert.deepEqual(finalResolution.unresolvedRequiredFingerprints, []);
+  assert.equal(finalResolution.jobUrl, URL);
+
+  const submission = createWizardSubmissionService({ ownerId: OWNER, ownerRole: 'admin', store, submit: async (_run, target) => {
+    assert.equal(target.awlId, 'AWL-TEST');
+    assert.equal(target.jobUrl, URL);
+    assert.equal(target.candidateName, 'Test Candidate');
+    return { outcome: 'confirmed', screenshotAvailable: false };
+  } });
+  const confirmed = await submission.confirmWizardSubmission(run.id, ready.version, {
+    candidateName: 'Test Candidate', awlId: 'AWL-TEST', companyName: 'Acme', jobTitle: 'Engineer', jobUrl: URL,
+  });
+  assert.equal(confirmed.state, 'confirmed');
 });
 
 test('a concurrent different answer is rejected before it can write the QA bank', async () => {

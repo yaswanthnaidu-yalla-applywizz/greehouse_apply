@@ -4,6 +4,8 @@ import { resolveRoleFromRequest } from './requireRole.js';
 import { createAssistantStore } from '../../assistant/store.js';
 import { createWizardService } from '../../assistant/wizard.js';
 import { answerVinsmoke } from '../../assistant/vinsmoke.js';
+import { createWizardSubmissionService } from '../../assistant/submission.js';
+import { isApplicationUuid } from '../../db/storage.js';
 import type { AssistantStore } from '../../assistant/types.js';
 import type { AssistantAction, AssistantRole } from '../../assistant/types.js';
 
@@ -130,6 +132,28 @@ router.get('/:runId/events', async (req: AuthenticatedRequest, res) => {
   }
 });
 
+router.get('/:runId/proof', async (req: AuthenticatedRequest, res) => {
+  const principal = assistantPrincipal(req)!;
+  const runId = req.params.runId;
+  if (typeof runId !== 'string' || !UUID_RE.test(runId)) { res.status(404).json({ error: 'Run not found.' }); return; }
+  try {
+    const store = storeFactory();
+    const run = await store.get(runId, principal.id);
+    if (!run || (run.ownerRole === 'dev' && principal.role !== 'dev')) { res.status(404).json({ error: 'Run not found.' }); return; }
+    if (run.state !== 'confirmed') { res.status(409).json({ error: 'Submission is not confirmed.' }); return; }
+    const events = await store.listEvents(run.id, principal.id);
+    const event = events?.slice().reverse().find((entry) => entry.type === 'submission_confirmed');
+    const proof = event?.payload as { screenshotAvailable?: boolean } | undefined;
+    if (!proof?.screenshotAvailable || !run.applicationId || !isApplicationUuid(run.applicationId) || !run.url) {
+      res.status(404).json({ error: 'Submission was confirmed, but its screenshot is unavailable.' }); return;
+    }
+    const proofUrl = `/api/applications/${encodeURIComponent(run.applicationId)}/proof-url?kind=web&jobUrl=${encodeURIComponent(run.url)}`;
+    res.json({ proofUrl });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Could not read submission proof.' });
+  }
+});
+
 router.post('/:runId/input', async (req: AuthenticatedRequest, res) => {
   const principal = assistantPrincipal(req)!;
   const runId = req.params.runId;
@@ -189,23 +213,34 @@ router.post('/:runId/confirm', async (req: AuthenticatedRequest, res) => {
   const runId = req.params.runId;
   if (typeof runId !== 'string' || !UUID_RE.test(runId)) { res.status(404).json({ error: 'Run not found.' }); return; }
   try {
-    const store = storeFactory();
-    const run = await store.get(runId, principal.id);
-    if (!run || (run.ownerRole === 'dev' && principal.role !== 'dev')) { res.status(404).json({ error: 'Run not found.' }); return; }
-    if (run.action !== 'apply' || run.state !== 'awaiting_confirmation') {
-      res.status(409).json({ error: 'This run is not awaiting submission confirmation.' }); return;
-    }
     const expectedVersion = req.body?.expectedVersion;
-    if (!Number.isSafeInteger(expectedVersion) || expectedVersion !== run.version) {
-      res.status(409).json({ error: 'Run changed; refresh before confirming.' }); return;
+    if (!Number.isSafeInteger(expectedVersion)) { res.status(400).json({ error: 'expectedVersion must be an integer.' }); return; }
+    const confirmation = req.body?.confirmation;
+    if (!confirmation || typeof confirmation !== 'object' ||
+        ['candidateName', 'awlId', 'companyName', 'jobTitle', 'jobUrl'].some((key) => typeof confirmation[key] !== 'string')) {
+      res.status(400).json({ error: 'confirmation must include the displayed candidate and job details.' }); return;
     }
-    const updatedRun = await store.transition(run.id, principal.id, expectedVersion, 'awaiting_confirmation', 'confirmation_recorded', {
-      actorId: principal.id, type: 'submission_confirmation_requested', payload: { action: run.action },
-    });
-    if (!updatedRun) { res.status(409).json({ error: 'Run changed; refresh before confirming.' }); return; }
-    res.status(202).json({ run: withoutTemplate(updatedRun), message: 'Confirmation recorded; submission workflow is not enabled for this run yet.' });
+    const store = storeFactory();
+    const run = await createWizardSubmissionService({ ownerId: principal.id, ownerRole: principal.role, store })
+      .confirmWizardSubmission(runId, expectedVersion, confirmation);
+    res.status(200).json({ run: withoutTemplate(run) });
   } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : 'Could not record confirmation.' });
+    const message = error instanceof Error ? error.message : 'Could not record confirmation.';
+    res.status(/changed|not awaiting confirmation|candidate and job/i.test(message) ? 409 : (/disabled until durable/i.test(message) ? 503 : 500)).json({ error: message });
+  }
+});
+
+router.post('/:runId/recover', async (req: AuthenticatedRequest, res) => {
+  const principal = assistantPrincipal(req)!;
+  const runId = req.params.runId;
+  if (typeof runId !== 'string' || !UUID_RE.test(runId)) { res.status(404).json({ error: 'Run not found.' }); return; }
+  try {
+    const run = await createWizardSubmissionService({ ownerId: principal.id, ownerRole: principal.role, store: storeFactory() })
+      .recoverWizardSubmission(runId);
+    res.json({ run: withoutTemplate(run) });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Could not recover submission.';
+    res.status(/not found/i.test(message) ? 404 : (/another recovery|no interrupted/i.test(message) ? 409 : 503)).json({ error: message });
   }
 });
 

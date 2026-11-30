@@ -64,6 +64,12 @@ export interface AssistantRunEvent {
   createdAt: string;
 }
 
+export interface AssistantRecoveryClaim {
+  run: AssistantRun;
+  token: string;
+  phase: 'inspect' | 'dispatch';
+}
+
 export interface AssistantStore {
   create(input: Pick<AssistantRun, 'ownerId' | 'ownerRole' | 'action' | 'ats' | 'url' | 'awlId'>): Promise<AssistantRun>;
   get(runId: string, ownerId: string): Promise<AssistantRun | null>;
@@ -76,4 +82,8 @@ export interface AssistantStore {
   completeAnswer(runId: string, ownerId: string, expectedVersion: number, state: 'resolving' | 'awaiting_confirmation', events: { actorId: string; answerPayload: unknown; resolutionPayload: unknown; transitionType: string; transitionPayload: unknown }): Promise<AssistantRun | null>;
   updateInputs(runId: string, ownerId: string, expectedVersion: number, update: { ats?: AssistantAts; url?: string; awlId?: string }, event: { actorId: string; type: string; payload?: unknown }): Promise<AssistantRun | null>;
   updateProgress(runId: string, ownerId: string, expectedVersion: number, expectedState: AssistantRunState, update: { templateSnapshot?: unknown; applicationId?: string; recoveryCount?: number }, event: { actorId: string; type: string; payload?: unknown }): Promise<AssistantRun | null>;
+  claimRecovery(runId: string, ownerId: string, expectedVersion: number, actorId: string): Promise<AssistantRecoveryClaim | null>;
+  beginRecoveryDispatch(runId: string, ownerId: string, expectedVersion: number, token: string): Promise<boolean>;
+  isRecoveryDispatchCurrent(runId: string, ownerId: string, expectedVersion: number, token: string): Promise<boolean>;
+  finishRecovery(runId: string, ownerId: string, expectedVersion: number, token: string, outcome: 'confirmed' | 'known_not_submitted' | 'uncertain', actorId: string, payload: unknown): Promise<AssistantRun | null>;
 }

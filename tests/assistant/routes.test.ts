@@ -145,22 +145,45 @@ test('HTTP API rejects non-admin/dev roles and hides another owner run with 404'
   });
 });
 
-test('HTTP confirmation is one-time and reserves a distinct non-success state', async () => {
+test('proof link is returned only to the confirmed run owner', async () => {
   await withServer(async (baseUrl, store) => {
     const owner = '11111111-1111-4111-8111-111111111111';
-    const run = await store.create({ ownerId: owner, ownerRole: 'dev', action: 'apply', ats: 'greenhouse', url: null, awlId: 'AWL-1' });
-    const ready = await store.transition(run.id, owner, 0, 'awaiting_input', 'scanning', { actorId: owner, type: 'scan_started' });
-    const resolving = await store.transition(run.id, owner, ready!.version, 'scanning', 'resolving', { actorId: owner, type: 'resolved' });
-    const awaitingConfirmation = await store.transition(run.id, owner, resolving!.version, 'resolving', 'awaiting_confirmation', { actorId: owner, type: 'ready_to_confirm' });
-    const headers = { 'content-type': 'application/json', 'x-test-principal': `${owner}:dev` };
-    const confirmed = await fetch(`${baseUrl}/${run.id}/confirm`, { method: 'POST', headers, body: JSON.stringify({ expectedVersion: awaitingConfirmation?.version }) });
-    assert.equal(confirmed.status, 202);
-    const payload = await confirmed.json() as { run: { state: string; version: number } };
-    assert.equal(payload.run.state, 'confirmation_recorded');
+    let run = await store.create({ ownerId: owner, ownerRole: 'admin', action: 'apply', ats: 'greenhouse', url: 'https://boards.greenhouse.io/synthetic/jobs/42', awlId: 'AWL-TEST' });
+    run = (await store.transition(run.id, owner, run.version, 'awaiting_input', 'scanning', { actorId: owner, type: 'test_scan' }))!;
+    run = (await store.transition(run.id, owner, run.version, 'scanning', 'resolving', { actorId: owner, type: 'test_resolve' }))!;
+    run = (await store.transition(run.id, owner, run.version, 'resolving', 'awaiting_confirmation', { actorId: owner, type: 'test_ready' }))!;
+    run = (await store.transition(run.id, owner, run.version, 'awaiting_confirmation', 'confirmation_recorded', { actorId: owner, type: 'test_confirmation' }))!;
+    run = (await store.transition(run.id, owner, run.version, 'confirmation_recorded', 'submitting', { actorId: owner, type: 'test_submit' }))!;
+    run = (await store.updateProgress(run.id, owner, run.version, 'submitting', { applicationId: '44444444-4444-4444-8444-444444444444' }, { actorId: owner, type: 'application_linked' }))!;
+    run = (await store.transition(run.id, owner, run.version, 'submitting', 'confirmed', { actorId: owner, type: 'submission_confirmed', payload: { screenshotAvailable: true, proofLink: 'https://evil.invalid/steal' } }))!;
 
-    const duplicate = await fetch(`${baseUrl}/${run.id}/confirm`, { method: 'POST', headers, body: JSON.stringify({ expectedVersion: payload.run.version }) });
-    assert.equal(duplicate.status, 409);
+    const proof = await fetch(`${baseUrl}/${run.id}/proof`, { headers: { 'x-test-principal': `${owner}:admin` } });
+    assert.equal(proof.status, 200);
+    const proofUrl = (await proof.json() as { proofUrl: string }).proofUrl;
+    assert.equal(proofUrl, `/api/applications/${run.applicationId}/proof-url?kind=web&jobUrl=${encodeURIComponent(run.url!)}`);
+    assert.equal(proofUrl.includes('evil.invalid'), false);
+    const denied = await fetch(`${baseUrl}/${run.id}/proof`, { headers: { 'x-test-principal': '22222222-2222-4222-8222-222222222222:admin' } });
+    assert.equal(denied.status, 404);
+  });
+});
+
+test('HTTP confirmation binds candidate and job and stays fail closed without a submission adapter', async () => {
+  await withServer(async (baseUrl, store) => {
+    const owner = '11111111-1111-4111-8111-111111111111';
+    const target = { candidateName: 'Synthetic Candidate', awlId: 'AWL-1', companyName: 'Synthetic Co', jobTitle: 'Engineer', jobUrl: 'https://boards.greenhouse.io/synthetic/jobs/42' };
+    const run = await store.create({ ownerId: owner, ownerRole: 'dev', action: 'apply', ats: 'greenhouse', url: target.jobUrl, awlId: target.awlId });
+    let current = await store.transition(run.id, owner, 0, 'awaiting_input', 'scanning', { actorId: owner, type: 'scan_started' });
+    current = await store.transition(run.id, owner, current!.version, 'scanning', 'resolving', { actorId: owner, type: 'resolved' });
+    await store.appendEvent(run.id, owner, owner, 'resolution_ready', target);
+    const awaitingConfirmation = await store.transition(run.id, owner, current!.version, 'resolving', 'awaiting_confirmation', { actorId: owner, type: 'ready_to_confirm' });
+    const headers = { 'content-type': 'application/json', 'x-test-principal': `${owner}:dev` };
+    const changedTarget = await fetch(`${baseUrl}/${run.id}/confirm`, { method: 'POST', headers, body: JSON.stringify({ expectedVersion: awaitingConfirmation?.version, confirmation: { ...target, jobTitle: 'Other job' } }) });
+    assert.equal(changedTarget.status, 409);
+    const confirmed = await fetch(`${baseUrl}/${run.id}/confirm`, { method: 'POST', headers, body: JSON.stringify({ expectedVersion: awaitingConfirmation?.version, confirmation: target }) });
+    assert.equal(confirmed.status, 503);
     assert.equal((await store.get(run.id, owner))?.state, 'confirmation_recorded');
+    const duplicate = await fetch(`${baseUrl}/${run.id}/confirm`, { method: 'POST', headers, body: JSON.stringify({ expectedVersion: awaitingConfirmation?.version, confirmation: target }) });
+    assert.equal(duplicate.status, 409);
   });
 });
 

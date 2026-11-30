@@ -178,6 +178,7 @@ export function createWizardService(dependencies: WizardDependencies) {
       awlId,
       companyName: application.companyName,
       jobTitle: application.jobTitle,
+      jobUrl: template.jobUrl,
       unresolvedRequiredFingerprints: unresolved,
       requiredFields: requiredFieldSummaries(template, application),
     });
@@ -351,6 +352,7 @@ export function createWizardService(dependencies: WizardDependencies) {
       awlId,
       companyName: refreshed.companyName,
       jobTitle: refreshed.jobTitle,
+      jobUrl: template.jobUrl,
       unresolvedRequiredFingerprints: nextUnresolved,
       requiredFields: requiredFieldSummaries(template, refreshed),
     };
