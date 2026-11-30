@@ -73,6 +73,16 @@ export async function preflightFallback<TPage>(options: {
 export async function waitForAshbyApplicationReady(page: Page, timeoutMs = 35000): Promise<void> {
   const startTime = Date.now();
 
+  // 0. Fast check for closed / 404 postings
+  const pageText = await page.evaluate(() => (document.body ? document.body.innerText : '')).catch(() => '');
+  if (/404|no longer available|position has been filled|job (?:not found|is closed|has ended)|no longer accepting/i.test(pageText)) {
+    const err: any = new Error('Job not found or no longer accepting applications on Ashby (404/closed)');
+    err.code = 'JOB_CLOSED';
+    err.stage = 'PAGE_LOAD';
+    err.classification = 'DATA_FAULT:JOB_CLOSED';
+    throw err;
+  }
+
   // 1. If loading spinner is present, wait for it to detach
   try {
     const spinner = page.locator('.ashby-loading-spinner, svg[class*="loading-spinner"]');
@@ -205,7 +215,7 @@ export async function waitForSubmitConfirmation(
   page: Page,
   options: ConfirmationWaitOptions = {}
 ): Promise<boolean> {
-  const timeoutMs = options.timeoutMs ?? 45000;
+  const timeoutMs = options.timeoutMs ?? 75000;
   const graceWindowMs = options.graceWindowMs ?? 3000;
   const pollIntervalMs = options.pollIntervalMs ?? 1500;
   const startTime = Date.now();
@@ -275,6 +285,16 @@ export async function submitAshbyApplication(
   const isHeadless = options.headless ?? (process.env.RAILWAY_ENV === 'true' || process.env.HEADLESS !== 'false');
   const deployedCommit = process.env.RAILWAY_GIT_COMMIT_SHA || process.env.GIT_COMMIT_SHA || 'local';
   const statusUpdater = options.updateStatusFn || updateStatus;
+
+  // Pre-submission guard: Ensure resolved_fields is not empty
+  if (!Array.isArray(application.resolved_fields) || application.resolved_fields.length === 0) {
+    const emptyErr: any = new Error(
+      `Cannot submit Ashby application ${applicationId}: resolved_fields is empty or missing.`
+    );
+    emptyErr.stage = 'PREFLIGHT';
+    emptyErr.classification = 'DATA_FAULT:EMPTY_RESOLVED_FIELDS';
+    throw emptyErr;
+  }
 
   log.info(`[AshbySubmit] 🚀 Starting Ashby submission for ${application.applywizz_id} [${application.job_url}]`);
 
@@ -363,10 +383,14 @@ export async function submitAshbyApplication(
       ],
     });
 
+    const isMac = process.platform === 'darwin';
+    const userAgent = isMac
+      ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
+      : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+
     context = await browserManager.createSterileContext(managedBrowser.browser, {
       viewport: { width: 1440, height: 900 },
-      userAgent:
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+      userAgent,
       timezoneId: 'America/New_York',
       locale: 'en-US',
     });
@@ -549,7 +573,9 @@ export async function submitAshbyApplication(
       });
 
       try {
-        const remediation = await remediateUncommittedFields(page, missingLabels, application);
+        const remediation = await remediateUncommittedFields(page, missingLabels, application, {
+          resumeLocalPath,
+        });
         if (remediation.remediatedCount > 0) {
           log.info(
             `[AshbySubmit] ✅ Real-time remediation committed ${remediation.remediatedCount} field(s).`
@@ -587,6 +613,12 @@ export async function submitAshbyApplication(
       throw new Error('Submit button not found on Ashby form');
     }
 
+    log.info('[AshbySubmit] Pre-submit token settlement dwell: allowing background anti-bot telemetry to passively establish trust...');
+    await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight * 0.8, behavior: 'smooth' })).catch(() => {});
+    await sleep(5000, 8000);
+    await glideCursor(page, submitBtn, { click: false });
+    await sleep(3000, 5000);
+
     log.info('[AshbySubmit] Clicking submit button with humanized cursor glide...');
     submitClickedAt = new Date().toISOString();
     submitClicked = true;
@@ -598,7 +630,7 @@ export async function submitAshbyApplication(
     // "Success: Your application was successfully submitted. We'll contact you if there are next steps."
     stage = 'WAIT_CONFIRMATION';
     const confirmed = await waitForSubmitConfirmation(page, {
-      timeoutMs: 60000,
+      timeoutMs: 75000,
       graceWindowMs: 3000,
       pollIntervalMs: 1500,
       onChallengeDetected: (c) => {

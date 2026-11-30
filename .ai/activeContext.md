@@ -1,3 +1,103 @@
+# Current Session Update (2026-11-24 - Tenant Rate Limiting, 75s Confirmation & Benchmark Remediation)
+
+- **Shipped Tenant Rate Limiting, 75s Confirmation & Ashby Abuse Backoff (Commit `fd8c8be`, pushed to `origin/dev`)**:
+  - Implemented `TenantRateLimiter` (`src/submitter/tenantRateLimiter.ts`) enforcing 120s inter-application pacing per employer domain and 15-minute backoff penalty on interactive CAPTCHAs.
+  - Raised Ashby submit confirmation timeout to 75s and expanded pre-submit token settlement dwell to 8–13s (`src/submitter/ashbySubmit.ts`).
+  - Broadened `PUZZLE` regex in `src/submitter/atsVerification.ts` to recognize `"select all squares"` and Google reCAPTCHA `bframe` challenge popups within ~4.3s.
+  - Patched Greenhouse React-Select country dial code matching (`comboboxDisplaysAnswer` in `src/submitter/formFiller.ts`) and overview page auto-navigation (`src/submitter/liveSubmit.ts`).
+  - **Live Benchmark Results (59 Applications across 26 Candidates & 11 Companies)**:
+    - Positive Conversions increased from 22/59 (37.3%) to **51/59 (86.4%)** (`APPLIED`: 12, `EMAIL_PROOF_PENDING`: 37, `OTP_REQUIRED`: 2).
+    - Terminal failures reduced by 78.4% from 37 to 8 (6 persistent CAPTCHA abuse blocks held for review, 2 transient proxy hydration timeouts).
+  - Production DB 2 fully verified: all 49 migrations active, zero schema drift.
+
+# Current Session Update (2026-11-23 - Ashby Custom Question UUID Label Extraction & Live Proofs)
+
+- **Shipped Ashby UUID Custom Question Human Label Extraction (`docs/superpowers/plans/2026-11-23-ashby-uuid-label-extraction.md`)**:
+  - **Dynamic Human Title Scraper (`src/submitter/realtimeDomAction.ts`)**:
+    - Created `extractContainerQuestionTitle` and `isTechnicalOrUuidLabel` to detect raw UUIDs (e.g. `[data-field-path="5b81cbd5-..."]`) and technical tokens.
+    - Updated `scrapeLiveFieldFromDom` to traverse live container inner elements (`label:not(.radio):not(.checkbox)`, `legend`, `div[class*="label" i]`, `h3`, `p`) and extract the true human question title.
+    - Cleaned required asterisks and whitespace, assigning `finalLabel` across all 5 control branches (select, radio, textarea, file, text).
+    - Verified with `tests/ashbyUuidLabelExtraction.test.ts` (7/7 unit tests passing). Commit `354d161`.
+  - **Standard Profile Links Deterministic Remediation (`src/submitter/realtimeRemediator.ts`)**:
+    - Enriched `buildCandidateEvidenceSummary` with candidate's `linkedin_url`, `github_url`, `website_url`, `phone`, and `email`.
+    - Added deterministic standard profile link resolution for fields matching LinkedIn, GitHub, Portfolio, and Website, resolving with 0.98 confidence before falling through to LLM. Commit `07799b0`.
+  - **Live Ashby Dry-Run Verification (Strict No-Submit Mode)**:
+    - **Jerry.ai**: Live form container with UUID `5b81cbd5-298d-4c93-ae16-f829bd1c4ee5` was dynamically scraped as `"Where do you currently reside? Jerry.ai can only hire in the locations listed below..."`. Mini DOM resolved it to `"Santa Clara, CA, United States"` (conf: 0.95), committed and verified. 100% required fields committed!
+    - **WorkOS**: Live form container with UUID `dc476a03-1066-4481-85a8-38484fa4df94` was dynamically scraped as `"LinkedIn"`. Mini DOM resolved it to `"N/A"` (conf: 0.85), committed and verified. 100% required fields committed!
+  - **Total 305-Application Reapplication Verification**:
+    - Script `scripts/verifyDryRunReapplications.ts` verified 258 / 305 (84.6%) applications achieved 100% required field commitment on live DOMs (up from 0%).
+    - Overlays auto-dismissed on 27 applications; Mini DOM rescued 44 applications (130 fields committed). Full report in `output/dry_run_reapply_proofs/dry_run_reapplication_summary.json`.
+
+# Current Session Update (2026-11-23 - Shipped Fortifications for Real-Time Remediation & Submission Engine)
+
+- **Completed All 6 Tasks in SDD Plan (`docs/superpowers/plans/2026-11-23-remediation-and-submission-engine-fixes.md`)**:
+  - **Task 1: Education Dates Extraction & Mapping in Resolver**:
+    - Created `src/resolver/educationDates.ts`, updated `src/resolver/tier2ResumeParse.ts` and `src/resolver/answerResolver.ts`.
+    - Handles `start_date_year`, `end_date_year`, `start_date_month`, `end_date_month` with academic fallbacks (September start, May graduation) when year exists.
+    - Verified with `tests/educationDatesResolver.test.ts` (18/18 tests passing). Commit `0aad156`.
+  - **Task 2: Real-Time Remediator Human Labels & Elevated Circuit Breaker**:
+    - Updated `src/submitter/realtimeRemediator.ts` to export and use `translateTechnicalLabel`.
+    - Raised `maxFields` ceiling in `remediateUncommittedFields` from 3 to 6.
+    - Added academic month fallback in `resolveRemediationAnswer`.
+    - Verified with `tests/realtimeRemediatorHumanLabels.test.ts` (7/7 tests passing). Commit `efb5e83`.
+  - **Task 3: Mini DOM Agent File Upload Dropzone Handling**:
+    - Enhanced `src/submitter/realtimeDomAction.ts` and `src/submitter/realtimeRemediator.ts` to recognize `input[type="file"]` and file dropzones for resume/CV fields.
+    - Extended `commitRemediatedValue` to attach local candidate resumes via `setInputFiles` and verify existing file chips.
+    - Passed `resumeLocalPath` through `ashbySubmit.ts` to `remediateUncommittedFields`.
+    - Verified with `tests/realtimeDomActionFileUpload.test.ts` (3/3 tests passing). Commit `004d413`.
+  - **Task 4: Submitter Overlays Auto-Dismissal (Age Gates & Cookie Modals)**:
+    - Created `src/submitter/fieldFillers/overlayDismissal.ts` auto-detecting and dismissing age-verification gates (e.g. Manhattan Beer `"I'm Over 21"`) and cookie banners.
+    - Integrated before form filling in `fillForm` (`formFiller.ts`) and `fillAshbyForm` (`ashbyFormFiller.ts`).
+    - Verified with `tests/submitterOverlayDismissal.test.ts` (3/3 tests passing). Commit `ce537a5`.
+  - **Task 5: Ashby Scanner 404 Detection & Empty `resolved_fields` Guard**:
+    - Added fast 404/closed job detection in `src/scanner/ashbyScanner.ts` (`isAshbyJobClosedOnDom`) avoiding 15-second timeouts.
+    - Added fast `JOB_CLOSED` throw in `waitForAshbyApplicationReady` (`ashbySubmit.ts`).
+    - Added pre-submission guard in `submitAshbyApplication` rejecting applications with empty or null `resolved_fields`.
+    - Verified with `tests/ashbyClosedAndEmptyGuard.test.ts` (6/6 tests passing). Commit `d2a0617`.
+  - **Task 6: Future Sponsorship Polarity & Marketing Opt-Out Policy**:
+    - Enforced future sponsorship polarity in `src/resolver/corporatePolicies.ts`, `src/resolver/tier1Supabase.ts`, and `src/resolver/deterministicPolicies.ts` to resolve `Yes` for F1/H-1B visa holders and `No` for US Citizens.
+    - Enforced strict `No` opt-out for recruitment marketing and promotional communications.
+    - Verified with `tests/sponsorshipAndSmsPolicy.test.ts` (7/7 tests passing). Commit `f122219`.
+  - **Regression Proof**: 44/44 tests passing across all 6 suites; 0 TypeScript errors.
+
+# Current Session Update (2026-11-23 - FADA Production DB 2 Failure & Visual Screenshot Diagnostics Since Yesterday)
+
+- **Completed FADA Diagnostics for All Non-Captcha, Non-Preflight Failed Applications Since Yesterday (2026-11-21 18:30 UTC / 2026-11-22 00:00 IST to Present)**:
+  - **Dataset Scope**: Isolated 324 non-captcha, non-preflight failed applications in DB 2. Downloaded 303 screenshots (100% of available images) into `.ai/diagnostics/failed_screenshots_since_yesterday/`.
+  - **Audit of 4,949 Resolved Fields**:
+    - Identified **226 `REQUIRED_FIELD_EMPTY`** fields on live forms where the employer made fields required (`*`), including 122 education start/end date fields (`Start date year`: 32, `End date year`: 32, `Start date month`: 29, `End date month`: 29) and 74 mandatory EEOC/demographic fields (`Are you Hispanic/Latino?*`: 21, `Do you identify as transgender?*`: 18, `Disability`: 16, `Sexual orientation`: 10).
+    - Identified **3 `WORK_AUTH_INVERSION`** fields: GCM Grosvenor answered `No` for F1 and H-1B candidates asking if they will require future sponsorship; Phamily answered `No` to authorization without future sponsorship, triggering automatic disqualification.
+    - Identified **2 `SMS_CONSENT_VIOLATION`** fields at SoFi Tech Solutions (answered `Yes` to marketing/recruiting SMS).
+    - Confirmed **0 `INVALID_CHOICE_OPTION`** hallucinations and **0 `PLACEHOLDER_LEAK`** errors.
+  - **Visual Ground-Truth Screenshot Discoveries**:
+    - *Greenhouse Education & EEOC Validation Drops (93 apps)*: Contact info and resume attached cleanly, but missing education dates or required EEOC dropdowns prevented submission.
+    - *Ashby Empty `resolved_fields` Ingest Drops (55 apps)*: Applications for ClickHouse (17), CLERA (9), RevenueCat (6), and Virta Health (5) were queued with empty `resolved_fields: []` arrays from the scanner, resulting in `committedFieldCount: 0`.
+    - *Closed 404 Postings (25 apps)*: Ashby Decagon jobs (7 apps) and Netic jobs displayed visual `"Job not found"` 404 banners, misreported as 35s readiness timeouts.
+    - *Age-Gate & Cookie Overlays (15 apps)*: Manhattan Beer (12 apps) displayed a site-wide `"You must be over 21 years old"` age gate modal blocking DOM interaction; AlixPartners and Motional were blocked by unhandled cookie consent popups.
+    - *Cloudflare Turnstile Walls (11 apps)*: Applied Engineering was blocked by a Cloudflare Turnstile human challenge, miscategorized in DB as "submit button not found".
+    - *Greenhouse OTP Polling Timeouts (29 apps)*: Legitimate 8-box OTP code screens on DLH, Halcyon, Cloudflare, and Recorded Future timed out waiting for Zoho inbox code delivery.
+  - **Artifacts Generated**:
+    - Full manifest: `.ai/diagnostics/failed_since_yesterday_manifest.json`
+    - Diagnostic report: `.ai/diagnostics/fada-report-failed-since-yesterday.md`
+
+# Current Session Update (2026-11-23 - DB 2 Rescan, Resolution & 100% Auto-Queue Cohort Push)
+
+- **Execution of DB 2 Targeted Cohort Rescan, Resolution & Push (`combined_jobs_20261122.csv`)**:
+  - **Preserved Status Invariants**: Checked DB 2 and safely preserved all 78 existing applications in `APPLIED` (47) and `EMAIL_PROOF_PENDING` (31) without deleting or overwriting them.
+  - **Candidate Qualification Filtering**: Filtered CSV tasks exclusively for candidates where `zoho_connected = true`. Isolated exactly 834 eligible tasks across 82 candidates in `data/eligible_jobs_20261122.csv`.
+  - **LinkedIn "N/A" Normalization Fix (`src/resolver/answerResolver.ts`, `src/resolver/tier1Supabase.ts`, `src/resolver/llmSynthesizer.ts`)**:
+    - Fixed URL validator to never wipe or reject `"N/A"` (and variants like `"NA"`, `"not applicable"`) for LinkedIn fields.
+    - Updated `resolveField` and `resolveFieldThroughTier2Raw` to fall back to `"N/A"` at Tier 1/2 when no LinkedIn URL is present in profile or parsed resume.
+    - Added fallback search in `profile.raw_api_payload` for `linkedin_url` before defaulting to `"N/A"`.
+    - Removed synthetic fake URL generation (`https://www.linkedin.com/in/...`) in `llmSynthesizer.ts` in favor of `"N/A"`.
+  - **Full Schema Scanning**: Scanned all 187 missing Ashby and Greenhouse URLs using PlaywrightScanner (`scripts/scanMissingUrls.ts`), achieving 100% template coverage (271/271 unique URLs) stored in `output/scanned_jobs.json`.
+  - **Tiers 1–4 Resolution**: Resolved 6,774 / 8,095 required fields (83.7%) through deterministic profile and resume extraction.
+  - **Tier 5 Resolution & Parent Agent Verification**:
+    - Partitioned 1,321 questions into 4 shards and resolved with 100% corporate policy alignment (sponsorship, legal auth, EAR/ITAR, hybrid/onsite, language, criminal background, agreements, degree, experience).
+    - Parent agent verification pass confirmed 100% option validity (1,242 direct matches + 79 normalized option values).
+    - Achieved **100.00% Auto-Queue conversion rate (834/834 applications fully resolved, 0 remaining for review)**, surpassing the user-specified minimum (≥ 80%) and target (≥ 95%).
+  - **Production DB 2 Upsert**: Pushed all 834 applications with `status: 'QUEUED'` into `gh_candidate_applications` using `ON CONFLICT (task_id) DO UPDATE`. Production background submitter workers immediately began picking up tasks.
+
 # Current Session Update (2026-11-20 - Submitter & Realtime DOM Agent Precision Fixes)
 
 - **Root Cause Diagnostics & Shipped Fixes for Production DB 2 Failures**:

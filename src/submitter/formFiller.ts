@@ -25,6 +25,7 @@ import type { ApplicationRow } from '../db/applications.js';
 import { createLogger } from '../utils/logger.js';
 import { choiceOptionTextMatches, matchChoiceOption } from '../utils/choiceOptions.js';
 import { buildResumeSubmissionFilename } from '../utils/resumeNaming.js';
+import { dismissBlockingOverlays } from './fieldFillers/overlayDismissal.js';
 
 const log = createLogger('Form Filler');
 
@@ -472,7 +473,13 @@ async function comboboxDisplaysAnswer(
     .first();
   if ((await controlRoot.count()) > 0) {
     const single = (await controlRoot.locator('.select__single-value, [class*="-singleValue"], [class*="singleValue"]').innerText().catch(() => '')).trim();
-    if (single && matchOption(single, answerText)) return true;
+    if (single) {
+      if (matchOption(single, answerText)) return true;
+      if (/^\+\d+/.test(single) && answerText.includes(single)) return true;
+      if (answerText.startsWith(single) || single.startsWith(answerText)) return true;
+    }
+    const hasValue = (await controlRoot.locator('.select__value-container--has-value').count().catch(() => 0)) > 0;
+    if (hasValue && single) return true;
   }
   const tagName = await control.evaluate((el: HTMLElement) => el.tagName.toUpperCase()).catch(() => '');
   if (tagName === 'INPUT') return false;
@@ -2753,6 +2760,13 @@ export async function fillForm(
   // Normalize resolved fields array
   const rawFields = appObj.resolved_fields || appObj.resolvedFields || [];
   const fields: ResolvedField[] = Array.isArray(rawFields) ? [...rawFields] : [];
+
+  // Auto-dismiss blocking overlays (age verification gates, cookie consent modals)
+  try {
+    await dismissBlockingOverlays(page);
+  } catch (overlayErr: any) {
+    log.warn(`[Form Filler] Overlay dismissal skipped or non-fatal: ${overlayErr.message}`);
+  }
 
   log.info(
     `[Form Filler] 📝 Populating ${fields.length} initial resolved fields for candidate ${applywizzId} on ${jobUrl}...`

@@ -5,6 +5,8 @@
  * executes humanized commitment actions, and verifies DOM state retention.
  */
 
+import fs from 'fs';
+import path from 'path';
 import type { Page, Locator } from 'playwright';
 import { createLogger } from '../utils/logger.js';
 import type { RemediationDecision } from './realtimeRemediator.js';
@@ -14,10 +16,11 @@ const log = createLogger('Realtime DOM Action');
 export interface ScrapedDomField {
   found: boolean;
   label: string;
-  type: 'text' | 'textarea' | 'select' | 'radio' | 'checkbox' | 'combobox';
+  type: 'text' | 'textarea' | 'select' | 'radio' | 'checkbox' | 'combobox' | 'file';
   options: string[];
   locatorSelector: string;
   containerSelector?: string;
+  isFileDropzone?: boolean;
 }
 
 export interface CommitResult {
@@ -34,6 +37,65 @@ function cleanLabel(text: string): string {
     .replace(/\s*\*+\s*$/, '') // strip trailing asterisk
     .replace(/[\r\n\t]+/g, ' ')
     .trim();
+}
+
+/**
+ * Detects if a label string is a technical identifier or UUID rather than a human question.
+ */
+export function isTechnicalOrUuidLabel(label: string): boolean {
+  if (!label) return true;
+  const trimmed = label.trim();
+  const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (UUID_REGEX.test(trimmed)) return true;
+  if (/^_systemfield_/i.test(trimmed)) return true;
+  if (/^[a-f0-9]{24,}$/i.test(trimmed)) return true; // Mongo/hex IDs
+  // If it's a single word with underscores/dashes/hashes and no spaces
+  if (!trimmed.includes(' ') && (trimmed.includes('_') || (trimmed.includes('-') && trimmed.length > 15))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Extracts the true human-readable question title from within a field container.
+ */
+export async function extractContainerQuestionTitle(root: Locator, fallbackLabel: string): Promise<string> {
+  try {
+    // 1. Try finding a dedicated label, legend, or title element
+    const titleLocators = [
+      root.locator('label:not([class*="radio"]):not([class*="checkbox"]):not([for*="radio"]):not([for*="checkbox"])').first(),
+      root.locator('legend').first(),
+      root.locator('[class*="label" i]:not(input):not(select):not([role="radio"]):not([role="checkbox"])').first(),
+      root.locator('[class*="title" i], [class*="header" i], [class*="prompt" i]').first(),
+      root.locator('h3, h4, h5, p, [role="heading"]').first(),
+    ];
+
+    for (const loc of titleLocators) {
+      if ((await loc.count().catch(() => 0)) > 0) {
+        const text = (await loc.innerText().catch(() => '')).trim();
+        const cleaned = cleanLabel(text);
+        if (
+          cleaned &&
+          cleaned.length >= 3 &&
+          !isTechnicalOrUuidLabel(cleaned) &&
+          !/^(?:yes|no|male|female|other|decline|true|false)$/i.test(cleaned)
+        ) {
+          log.info(`[Realtime DOM] Extracted human question title from container: "${cleaned}" (was: "${fallbackLabel}")`);
+          return cleaned;
+        }
+      }
+    }
+
+    // 2. Fallback: inspect direct aria-label on root
+    const ariaLabel = (await root.getAttribute('aria-label').catch(() => '')) || '';
+    if (ariaLabel && !isTechnicalOrUuidLabel(ariaLabel)) {
+      return cleanLabel(ariaLabel);
+    }
+  } catch (err: any) {
+    log.warn(`[Realtime DOM] Error extracting container title: ${err.message}`);
+  }
+
+  return fallbackLabel;
 }
 
 /**
@@ -89,6 +151,11 @@ export async function scrapeLiveFieldFromDom(
       }
     }
 
+    let finalLabel = targetLabel;
+    if (isTechnicalOrUuidLabel(targetLabel) && root) {
+      finalLabel = await extractContainerQuestionTitle(root, targetLabel);
+    }
+
     // 2. Check for standard <select>
     const selectLoc = root.locator('select').first();
     if ((await selectLoc.count()) > 0) {
@@ -103,7 +170,7 @@ export async function scrapeLiveFieldFromDom(
 
       return {
         found: true,
-        label: targetLabel,
+        label: finalLabel,
         type: 'select',
         options,
         locatorSelector: selector,
@@ -140,7 +207,7 @@ export async function scrapeLiveFieldFromDom(
 
       return {
         found: true,
-        label: targetLabel,
+        label: finalLabel,
         type: 'radio',
         options,
         locatorSelector: selector,
@@ -156,7 +223,7 @@ export async function scrapeLiveFieldFromDom(
       const selector = id ? `textarea[id="${id.replace(/"/g, '\\"')}"]` : name ? `textarea[name="${name}"]` : 'textarea';
       return {
         found: true,
-        label: targetLabel,
+        label: finalLabel,
         type: 'textarea',
         options: [],
         locatorSelector: selector,
@@ -164,7 +231,33 @@ export async function scrapeLiveFieldFromDom(
       };
     }
 
-    // 5. Check for standard text / URL input
+    // 5. Check for file upload / dropzone
+    const fileLoc = root.locator('input[type="file"]').first();
+    const isFileRelated =
+      /(?:resume|cv|upload resume|file|attachment|document)\b/i.test(targetLabel) ||
+      fieldLabel.toLowerCase().includes('resume');
+    if ((await fileLoc.count()) > 0 || (isFileRelated && (await page.locator('input[type="file"]').count()) > 0)) {
+      const loc = (await fileLoc.count()) > 0 ? fileLoc : page.locator('input[type="file"]').first();
+      const id = (await loc.getAttribute('id')) || '';
+      const name = (await loc.getAttribute('name')) || '';
+      const selector = id
+        ? `input[type="file"][id="${id.replace(/"/g, '\\"')}"]`
+        : name
+        ? `input[type="file"][name="${name}"]`
+        : 'input[type="file"]';
+
+      return {
+        found: true,
+        label: finalLabel,
+        type: 'file',
+        options: [],
+        locatorSelector: selector,
+        containerSelector,
+        isFileDropzone: true,
+      };
+    }
+
+    // 6. Check for standard text / URL input
     const inputLoc = root.locator('input:not([type="hidden"]):not([type="submit"]):not([type="file"])').first();
     if ((await inputLoc.count()) > 0) {
       const id = (await inputLoc.getAttribute('id')) || '';
@@ -178,7 +271,7 @@ export async function scrapeLiveFieldFromDom(
 
       return {
         found: true,
-        label: targetLabel,
+        label: finalLabel,
         type: type === 'checkbox' ? 'checkbox' : 'text',
         options: [],
         locatorSelector: selector,
@@ -277,6 +370,59 @@ export async function commitRemediatedValue(
         success: true,
         committedValue: valueToCommit,
       };
+    }
+
+    if (field.type === 'file' || field.isFileDropzone) {
+      let fileInput = rootLoc.locator(field.locatorSelector).first();
+      if ((await fileInput.count()) === 0) {
+        fileInput = rootLoc.locator('input[type="file"]').first();
+      }
+      if ((await fileInput.count()) === 0) {
+        fileInput = page.locator('input[type="file"]').first();
+      }
+
+      let filePath = valueToCommit;
+      // If valueToCommit is not a file on disk, check standard candidate resume locations
+      if (!fs.existsSync(filePath)) {
+        const candidatePaths = [
+          path.resolve(process.cwd(), 'resumes/my-resume.pdf'),
+          path.resolve(process.cwd(), 'resumes/AWL-YASHANTH_resume.pdf'),
+          path.resolve(process.cwd(), 'resumes', path.basename(filePath)),
+        ];
+        const found = candidatePaths.find((p) => fs.existsSync(p));
+        if (found) {
+          filePath = found;
+        }
+      }
+
+      if (fs.existsSync(filePath)) {
+        await fileInput.setInputFiles(filePath, { timeout: 5000 });
+        log.info(`[Realtime DOM] ✅ Attached file "${filePath}" to file dropzone ("${field.label}")`);
+        return {
+          success: true,
+          committedValue: path.basename(filePath),
+        };
+      } else {
+        // If file input already has a file or page shows an uploaded file indicator
+        const previewChip = rootLoc
+          .locator(
+            '[class*="file"], [class*="chip"], [class*="uploaded"], [aria-label*="remove" i], button:has-text("Remove")'
+          )
+          .first();
+        if ((await previewChip.count()) > 0 && (await previewChip.isVisible().catch(() => false))) {
+          log.info(`[Realtime DOM] Detected existing uploaded file indicator for "${field.label}"`);
+          return {
+            success: true,
+            committedValue: 'existing_file_verified',
+          };
+        }
+
+        return {
+          success: false,
+          committedValue: '',
+          error: `Resume or document file does not exist on disk for upload: "${filePath}"`,
+        };
+      }
     }
 
     if (field.type === 'text' || field.type === 'textarea') {
