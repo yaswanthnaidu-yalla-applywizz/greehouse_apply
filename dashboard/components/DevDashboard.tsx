@@ -10,6 +10,8 @@ import { DevFilteredView } from './DevFilteredView.js';
 import { AnalysisView } from './AnalysisView.js';
 import { DevCandidateVolumeView } from './DevCandidateVolumeView.js';
 import { ScraperView } from './ScraperView.js';
+import { AssistantPanel } from './assistant/AssistantPanel.js';
+import { CatLaunchers, type AssistantCat } from './assistant/CatLaunchers.js';
 
 interface DevHealthProbe {
   name: string;
@@ -172,6 +174,7 @@ function lightClass(status?: string): string {
 
 export const DevDashboard: React.FC = () => {
   const { token, loading: authLoading, isAuthorized, signOut } = useRequireRole(['dev']);
+  const [selectedAssistant, setSelectedAssistant] = useState<AssistantCat | null>(null);
 
   const [tab, setTab] = useState<'system' | 'runs' | 'analysis' | 'errors' | 'diagnostics' | 'filtered' | 'candidates' | 'queue' | 'integrations' | 'debugger' | 'guide' | 'scraper'>('system');
   const [date, setDate] = useState<string>(getTodayIST);
@@ -883,6 +886,8 @@ export const DevDashboard: React.FC = () => {
 
         {tab === 'scraper' && <ScraperView />}
       </div>
+      <CatLaunchers activeCat={selectedAssistant} onSelect={(cat) => setSelectedAssistant((current) => current === cat ? null : cat)} />
+      {selectedAssistant && <AssistantPanel cat={selectedAssistant} onClose={() => setSelectedAssistant(null)} />}
     </main>
   );
 };

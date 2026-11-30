@@ -105,6 +105,7 @@ describe('assistant model boundary', () => {
     const browser = await chromium.launch({ headless: true });
     try {
       const page = await browser.newPage();
+      page.setDefaultTimeout(8_000);
       const pageErrors: string[] = [];
       const failedResponses: string[] = [];
       page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -112,9 +113,127 @@ describe('assistant model boundary', () => {
       await page.goto(`${baseUrl}/dev`);
       await page.waitForTimeout(1500);
       const renderedText = await page.locator('body').innerText();
-      assert.match(renderedText, /Live operational health/, `Dashboard did not render its system panel. URL: ${page.url()}; Body: ${renderedText}; Errors: ${pageErrors}; Failed requests: ${failedResponses}`);
+      assert.match(renderedText, /Live operational health/i, `Dashboard did not render its system panel. URL: ${page.url()}; Body: ${renderedText}; Errors: ${pageErrors}; Failed requests: ${failedResponses}`);
       assert.match(renderedText, /Local fixture mode/);
+      const wizardLauncher = page.getByRole('button', { name: 'Open Wizard assistant' });
+      const vinsmokeLauncher = page.getByRole('button', { name: 'Open Mr. Vinsmoke assistant' });
+      assert.equal(await wizardLauncher.count(), 1);
+      assert.equal(await vinsmokeLauncher.count(), 1);
+      const launcherBox = await wizardLauncher.boundingBox();
+      assert.ok(launcherBox && launcherBox.x > (page.viewportSize()?.width ?? 1280) / 2, `Cat launchers should sit on the dashboard right side (box=${JSON.stringify(launcherBox)}).`);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      assert.equal(await wizardLauncher.locator('img').evaluate((image) => getComputedStyle(image).animationName), 'none');
+
+      await wizardLauncher.focus();
+      await page.keyboard.press('Enter');
+      assert.equal(await page.getByLabel('Wizard chat').count(), 1, 'Keyboard activation should open Wizard chat.');
+      const message = page.getByRole('textbox', { name: 'Message' });
+      const jobUrl = 'https://boards.greenhouse.io/fixture/jobs/1';
+      await message.fill(`scan ${jobUrl} and apply later`);
+      await page.getByRole('button', { name: 'Send message' }).click();
+      await page.getByText(/I can only start scan, resolve, or apply workflows/i).waitFor();
+      assert.equal(fixtureStore.records.has('last-wizard-request'), false, 'Ambiguous intent text must not start a workflow.');
+      await message.fill(`scan ${jobUrl}`);
+      await page.getByRole('button', { name: 'Send message' }).click();
+      await page.getByRole('alert').waitFor();
+      assert.match(await page.getByRole('alert').innerText(), /disabled in local fixture mode/i);
+      assert.deepEqual(fixtureStore.records.get('last-wizard-request'), { action: 'scan', url: jobUrl, awlId: null });
+
+      await page.getByRole('button', { name: 'Close assistant' }).click();
+      await wizardLauncher.focus();
+      await page.keyboard.press('Enter');
+      const wizardMessage = page.getByRole('textbox', { name: 'Message' });
+      await wizardMessage.fill(`resolve ${jobUrl}`);
+      await page.getByRole('button', { name: 'Send message' }).click();
+      await page.getByLabel('Candidate AWL ID').waitFor();
+      await wizardMessage.fill('AWL-123');
+      await page.getByRole('button', { name: 'Send message' }).click();
+      await page.getByRole('alert').waitFor();
+      assert.deepEqual(fixtureStore.records.get('last-wizard-request'), { action: 'resolve', url: jobUrl, awlId: null });
+      const followUp = fixtureStore.records.get('last-wizard-input') as { runId: string; jobUrl: string | null; awlId: string | null };
+      assert.match(followUp.runId, /^[0-9a-f-]{36}$/);
+      assert.equal(followUp.jobUrl, null);
+      assert.equal(followUp.awlId, 'AWL-123');
+      await wizardMessage.fill('Why did this application fail?');
+      await page.getByRole('button', { name: 'Send message' }).click();
+      await page.getByText(/I still need a candidate AWL ID/i).waitFor();
+      assert.equal((fixtureStore.records.get('last-wizard-input') as { awlId: string }).awlId, 'AWL-123', 'Unsupported follow-up text must not be logged as pending server work.');
+
+      await page.getByRole('button', { name: 'Close assistant' }).click();
+      await wizardLauncher.focus();
+      await page.keyboard.press('Enter');
+      const applyMessage = page.getByRole('textbox', { name: 'Message' });
+      await applyMessage.fill(`for ${jobUrl} apply for this AWL-123`);
+      await page.getByRole('button', { name: 'Send message' }).click();
+      await page.getByRole('alert').waitFor();
+      assert.deepEqual(fixtureStore.records.get('last-wizard-request'), { action: 'apply', url: jobUrl, awlId: 'AWL-123' });
+      assert.equal(fixtureStore.records.has('submission-attempt'), false, 'An apply intent must not submit without the separate confirmation step.');
+
+      await page.getByRole('button', { name: 'Close assistant' }).click();
+      await wizardLauncher.focus();
+      await page.keyboard.press('Enter');
+      const templateUrl = 'https://fixtures.applywizz.invalid/template-job';
+      const templateMessage = page.getByRole('textbox', { name: 'Message' });
+      await templateMessage.fill(`please scan this ${templateUrl}`);
+      await page.getByRole('button', { name: 'Send message' }).click();
+      await page.getByText(/Synthetic local fixture template is ready/).waitFor();
+      await templateMessage.fill('Can you show me the template?');
+      await page.getByRole('button', { name: 'Send message' }).click();
+      await page.getByText('fixture-question').waitFor();
+      assert.ok(fixtureStore.records.has('template-read'), 'Template sharing should call the owner-scoped local fixture endpoint.');
+      await templateMessage.fill('Why is this taking so long?');
+      await page.getByRole('button', { name: 'Send message' }).click();
+      await page.getByText(/I do not process free-form messages during a run/i).waitFor();
+
+      await page.getByRole('button', { name: 'Close assistant' }).click();
+      await wizardLauncher.focus();
+      await page.keyboard.press('Enter');
+      const fixtureApplyUrl = 'https://fixtures.applywizz.invalid/confirmation-job';
+      const fixtureApplyMessage = page.getByRole('textbox', { name: 'Message' });
+      await fixtureApplyMessage.fill(`for ${fixtureApplyUrl} apply for this AWL-123`);
+      await page.getByRole('button', { name: 'Send message' }).click();
+      await page.getByRole('region', { name: 'Submission confirmation' }).waitFor();
+      await page.getByText(`Job URL: ${fixtureApplyUrl}`).waitFor();
+      assert.equal(fixtureStore.records.has('confirmation-requested'), false, 'An apply intent must show the confirmation card without confirming automatically.');
+      assert.equal(fixtureStore.records.has('submission-attempt'), false);
+      await page.getByRole('button', { name: 'Confirm fixture preview' }).click();
+      await page.getByRole('alert').waitFor();
+      assert.match(await page.getByRole('alert').innerText(), /Live submission is disabled in local fixture mode/);
+      assert.equal(fixtureStore.records.has('confirmation-requested'), true);
+      assert.equal(fixtureStore.records.has('submission-attempt'), false);
+
+      await page.getByRole('button', { name: 'Close assistant' }).click();
+      await vinsmokeLauncher.focus();
+      await page.keyboard.press('Enter');
+      const ollamaRequests: Array<{ url: string; body: string }> = [];
+      const ollama = mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        ollamaRequests.push({ url: String(input), body: String(init?.body || '') });
+        return new Response(JSON.stringify({ message: { content: 'No application records exist in this isolated local fixture.' } }), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        });
+      });
+      await page.getByRole('textbox', { name: 'Message' }).fill('What is the recent application activity?');
+      await page.getByRole('button', { name: 'Send message' }).click();
+      await page.getByText(/No application records exist in this isolated local fixture/).waitFor();
+      assert.equal(ollamaRequests.length, 1);
+      assert.equal(ollamaRequests[0].url, 'http://127.0.0.1:11434/api/chat');
+      assert.equal(JSON.parse(ollamaRequests[0].body).model, 'llama3.1');
+      assert.match(JSON.parse(ollamaRequests[0].body).messages[0].content, /fixture has no application records/i);
+      ollama.mock.restore();
+
+      const unavailableOllama = mock.method(globalThis, 'fetch', async () => { throw new TypeError('connection refused'); });
+      await page.getByRole('textbox', { name: 'Message' }).fill('Can you check a failed application?');
+      await page.getByRole('button', { name: 'Send message' }).click();
+      await page.getByRole('alert').waitFor();
+      assert.match(await page.getByRole('alert').innerText(), /Start Ollama and run ollama pull llama3\.1/i);
+      unavailableOllama.mock.restore();
       assert.deepEqual(pageErrors, []);
+
+      const adminPage = await browser.newPage();
+      await adminPage.goto(`${baseUrl}/admin`);
+      await adminPage.getByRole('button', { name: 'Open Wizard assistant' }).waitFor();
+      await adminPage.getByRole('button', { name: 'Open Mr. Vinsmoke assistant' }).waitFor();
+      await adminPage.close();
     } finally {
       await browser.close();
     }

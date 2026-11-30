@@ -8,6 +8,8 @@ import { TetrominoLoader } from './TetrominoLoader.js';
 import { DevFilteredView } from './DevFilteredView.js';
 import { AnalysisView } from './AnalysisView.js';
 import { ScraperView } from './ScraperView.js';
+import { AssistantPanel } from './assistant/AssistantPanel.js';
+import { CatLaunchers, type AssistantCat } from './assistant/CatLaunchers.js';
 
 interface EmailProofData {
   subject?: string;
@@ -342,6 +344,7 @@ const ClientTable: React.FC<{
 
 export const AdminDashboard: React.FC = () => {
   const { token, loading: authLoading, isAuthorized, signOut } = useRequireRole(['admin']);
+  const [selectedAssistant, setSelectedAssistant] = useState<AssistantCat | null>(null);
 
   const [tab, setTab] = useState<'overview' | 'analysis' | 'filtered' | 'managers' | 'operators' | 'applications' | 'activity' | 'system' | 'guide' | 'scraper'>('overview');
   const [dateMode, setDateMode] = useState<'today' | 'week' | 'month' | 'lifetime' | 'custom'>('today');
@@ -1317,6 +1320,8 @@ export const AdminDashboard: React.FC = () => {
           </div>
         )}
       </div>
+      <CatLaunchers activeCat={selectedAssistant} onSelect={(cat) => setSelectedAssistant((current) => current === cat ? null : cat)} />
+      {selectedAssistant && <AssistantPanel cat={selectedAssistant} onClose={() => setSelectedAssistant(null)} />}
     </main>
   );
 };
