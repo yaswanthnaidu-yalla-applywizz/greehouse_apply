@@ -3,6 +3,7 @@ import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 import { resolveRoleFromRequest } from './requireRole.js';
 import { createAssistantStore } from '../../assistant/store.js';
 import { createWizardService } from '../../assistant/wizard.js';
+import { answerVinsmoke } from '../../assistant/vinsmoke.js';
 import type { AssistantStore } from '../../assistant/types.js';
 import type { AssistantAction, AssistantRole } from '../../assistant/types.js';
 
@@ -49,6 +50,20 @@ export function createAssistantRouter(options: {
     if (!assistantPrincipal(req)) { deny(res); return; }
     next();
   });
+
+router.post('/vinsmoke', async (req: AuthenticatedRequest, res) => {
+  const principal = assistantPrincipal(req)!;
+  const text = req.body?.text;
+  if (typeof text !== 'string' || !text.trim() || text.length > 8000) {
+    res.status(400).json({ error: 'text must contain 1 to 8000 characters.' }); return;
+  }
+  try {
+    const answer = await answerVinsmoke({ actorId: principal.id, role: principal.role, text: text.trim() });
+    res.status(200).json({ answer });
+  } catch (error) {
+    res.status(503).json({ error: error instanceof Error ? error.message : 'Vinsmoke could not answer from application records.' });
+  }
+});
 
 router.post('/', async (req: AuthenticatedRequest, res) => {
   const principal = assistantPrincipal(req)!;

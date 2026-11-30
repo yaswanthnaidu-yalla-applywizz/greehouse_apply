@@ -119,6 +119,12 @@ async function withServer(run: (baseUrl: string, store: AssistantStore) => Promi
 
 test('HTTP API rejects non-admin/dev roles and hides another owner run with 404', async () => {
   await withServer(async (baseUrl) => {
+    const vinsmokeDenied = await fetch(`${baseUrl}/vinsmoke`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-principal': '11111111-1111-4111-8111-111111111111:operator' },
+      body: JSON.stringify({ text: 'What happened?' }),
+    });
+    assert.equal(vinsmokeDenied.status, 403);
+
     const operatorResponse = await fetch(`${baseUrl}/`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-test-principal': '11111111-1111-4111-8111-111111111111:operator' },
       body: JSON.stringify({ action: 'scan' }),
@@ -155,6 +161,22 @@ test('HTTP confirmation is one-time and reserves a distinct non-success state', 
     const duplicate = await fetch(`${baseUrl}/${run.id}/confirm`, { method: 'POST', headers, body: JSON.stringify({ expectedVersion: payload.run.version }) });
     assert.equal(duplicate.status, 409);
     assert.equal((await store.get(run.id, owner))?.state, 'confirmation_recorded');
+  });
+});
+
+test('Wizard run text remains a persisted user_input event, separate from Vinsmoke', async () => {
+  await withServer(async (baseUrl, store) => {
+    const owner = '11111111-1111-4111-8111-111111111111';
+    const run = await store.create({ ownerId: owner, ownerRole: 'admin', action: 'scan', ats: null, url: null, awlId: null });
+    const response = await fetch(`${baseUrl}/${run.id}/input`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-test-principal': `${owner}:admin` },
+      body: JSON.stringify({ text: 'Please scan the job' }),
+    });
+    assert.equal(response.status, 201);
+    assert.equal((await response.json() as { event: { type: string } }).event.type, 'user_input');
+    const events = await store.listEvents(run.id, owner);
+    assert.equal(events?.[events.length - 1]?.type, 'user_input');
   });
 });
 
