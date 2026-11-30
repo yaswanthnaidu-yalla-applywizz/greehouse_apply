@@ -136,6 +136,7 @@ scripts/*
 !scripts/resolveFirst5Haiku.ts
 !scripts/verifyDryRunReapplications.ts
 !scripts/README.md
+!scripts/assistant-local.ts
 
 # Temporary report reviews & scratch scripts
 comprehension_report.md

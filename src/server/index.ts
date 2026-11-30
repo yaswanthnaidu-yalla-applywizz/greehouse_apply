@@ -841,17 +841,18 @@ export function createServer(outputDir: string = config.OUTPUT_DIR): express.App
  * @returns Running HTTP server instance.
  */
 export function startServer(
-  port: number = process.env.PORT ? parseInt(process.env.PORT, 10) : (config.PORT || 3000)
+  port: number = process.env.PORT ? parseInt(process.env.PORT, 10) : (config.PORT || 3000),
+  host = '0.0.0.0'
 ): ReturnType<express.Application['listen']> {
   const isIngestOnly = config.INGEST_ONLY === 'true' || process.env.INGEST_ONLY === 'true';
   startFailureDiagnosticsRetention();
   startExecutiveDailyReportScheduler();
   const app = createServer();
 
-  const server = app.listen(port, '0.0.0.0', () => {
+  const server = app.listen(port, host, () => {
     if (isIngestOnly) {
       log.info('================================================================');
-      log.info(`  🟢 Greenhouse INGEST-ONLY Service Live on 0.0.0.0:${port}`);
+      log.info(`  🟢 Greenhouse INGEST-ONLY Service Live on ${host}:${port}`);
       log.info('================================================================');
       log.info(`• Mode:               INGEST_ONLY`);
       log.info(`• Health:             /api/health`);
@@ -866,9 +867,9 @@ export function startServer(
 
     wsManager.init(server);
     log.info('================================================================');
-    log.info(`  🟢 Greenhouse Operator REST API & Dashboard Live on 0.0.0.0:${port}`);
+    log.info(`  🟢 Greenhouse Operator REST API & Dashboard Live on ${host}:${port}`);
     log.info('================================================================');
-    log.info(`• URL:                http://0.0.0.0:${port}`);
+    log.info(`• URL:                http://${host}:${port}`);
     log.info(`• Candidate Stats:    /api/stats`);
     log.info(`• Candidate List:     /api/candidates`);
     log.info(`• Master Resumes:     /resumes/`);

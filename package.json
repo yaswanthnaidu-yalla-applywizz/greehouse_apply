@@ -13,6 +13,7 @@
     "demo": "npx tsx scripts/demo.ts",
     "demo:fixture-31428": "tsx scripts/syncDemoFixture31428.ts",
     "start:dashboard": "tsx src/server/index.ts",
+    "assistant:local": "npm run build:dashboard && tsx scripts/assistant-local.ts",
     "dev": "tsx src/index.ts",
     "scan": "tsx src/scanner/runScan.ts",
     "scrape": "tsx scraper/cli.ts",
