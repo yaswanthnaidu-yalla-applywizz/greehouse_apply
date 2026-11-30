@@ -93,7 +93,11 @@ function emptyCounts(): ApplicationStatsCounts {
 }
 
 export function isAttemptedStatus(status: string): boolean {
-  return status !== 'READY_FOR_REVIEW' && status !== 'SKIPPED' && status !== 'FILTERED_OUT';
+  return status !== 'READY_FOR_REVIEW' && status !== 'SKIPPED' && status !== 'FILTERED_OUT' && status !== 'EXPIRED';
+}
+
+export function isCohortTotalStatus(status: string): boolean {
+  return status !== 'FILTERED_OUT' && status !== 'EXPIRED';
 }
 
 export function isAttemptedRow(row: { status: string; first_attempted_at?: string | null }): boolean {
@@ -133,7 +137,7 @@ function incrementMetric(counts: ApplicationStatsCounts, metric: ApplicationStat
 
 export function statusMetricsForTransition(status: string): ApplicationStatsMetric[] {
   const metrics: ApplicationStatsMetric[] = [];
-  if (status !== 'READY_FOR_REVIEW' && status !== 'SKIPPED' && status !== 'FILTERED_OUT') metrics.push('submitted');
+  if (status !== 'READY_FOR_REVIEW' && status !== 'SKIPPED' && status !== 'FILTERED_OUT' && status !== 'EXPIRED') metrics.push('submitted');
   if (status === 'APPLIED' || status === 'EMAIL_PROOF_PENDING') metrics.push('applied');
   if (status === 'FAILED') metrics.push('failed');
   return metrics;
@@ -153,6 +157,9 @@ export function summarizeApplicationCohortRows(rows: ApplicationCohortRow[]): {
   const dates = new Map<string, ApplicationStatsCounts>();
 
   for (const row of rows) {
+    if (!isCohortTotalStatus(row.status)) {
+      continue;
+    }
     counts.total = (counts.total ?? 0) + 1;
     const atsCounts = row.ats === 'ashby' ? byAts.ashby : row.ats === 'lever' ? byAts.lever : byAts.greenhouse;
     atsCounts.total = (atsCounts.total ?? 0) + 1;
