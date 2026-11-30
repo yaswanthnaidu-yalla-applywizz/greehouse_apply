@@ -6,6 +6,9 @@
 import fs from 'fs';
 import path from 'path';
 import { getDbClient, isSupabaseConfigured } from './client.js';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('QA Bank');
 
 export interface QABankRow {
   id?: string;
@@ -40,8 +43,8 @@ export async function getAnswer(
       if (!error && data) {
         return data as QABankRow;
       }
-    } catch (err: any) {
-      // Fall through to local fallback
+    } catch (err: unknown) {
+      log.warn('[QA Bank] Failed to fetch answer from Supabase:', err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -84,8 +87,8 @@ export async function upsertAnswer(entry: QABankRow): Promise<void> {
         throw new Error(error.message);
       }
       return;
-    } catch (err: any) {
-      // Fall through to local fallback
+    } catch (err: unknown) {
+      log.warn('[QA Bank] Failed to fetch answer from Supabase:', err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -129,8 +132,8 @@ export async function findAnswersByCandidate(applywizzId: string): Promise<QABan
       if (!error && data && data.length > 0) {
         return data as QABankRow[];
       }
-    } catch (err: any) {
-      // Fall through to local fallback
+    } catch (err: unknown) {
+      log.warn('[QA Bank] Failed to fetch answer from Supabase:', err instanceof Error ? err.message : String(err));
     }
   }
 

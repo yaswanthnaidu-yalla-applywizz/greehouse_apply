@@ -2375,7 +2375,9 @@ Corporate default hint for this question: ${corporateDefaultHint}
 2. Base the choice only on the candidate profile data provided. Do not invent or assume information not present in the profile.
 3. For anti-bot screening questions ("Which describes you?"): select "I am a human." or the human applicant option. Never select an AI, bot, or automated program option.
 4. For Export Administration Regulations (EAR) / U.S. person questions: non-immigrant visa holders (F-1, H-1B, OPT) and candidates requiring sponsorship are NOT U.S. persons. Select "I am not a U.S. person...".
-5. Respond as JSON only: {"answer":"<selected exact option>","confidence":<0.0-1.0>}.`
+5. For city-specific relocation or on-site questions: if candidate location includes "Open to Relocate" or matches the target city/state, select the affirmative/relocate option; otherwise select "No" (do not return empty when a "No" option exists).
+6. For absence checks (certifications, clearance, prior employment): if not evidenced in the profile or resume, select "No" or "None" from the options.
+7. Respond as JSON only: {"answer":"<selected exact option>","confidence":<0.0-1.0>}.`
       : classifyTier5Question(field) === 'creative'
       ? `Creative response instructions:
 1. Write a natural, professional first-person response. Follow any explicit length instruction; otherwise be concise.
@@ -2387,8 +2389,9 @@ Corporate default hint for this question: ${corporateDefaultHint}
 2. Provide a professional, concise, direct response written in first-person ("I am...", "My experience...").
 3. NEVER use generic placeholder names like "xyz company", "[Company]", or "my previous employer", resume section headings (like "Professional Experience"), or city names for employer questions. Always cite their ACTUAL past companies, verified project names, or specific tools found in their resume.
 4. If the candidate's resume does not mention the exact requested tool/technology, write honestly: "While my hands-on experience has primarily focused on [adjacent skill/tool from resume], I have foundational knowledge and am rapid to ramp up."
-5. For open-ended/textarea questions, provide a 2 to 3 sentence concise, tailored answer.
-6. Respond as JSON only: {"answer":"<your answer>","confidence":<0.0-1.0>}. If you are not at least 0.65 confident, set confidence below 0.65.`;
+5. For open-ended/textarea questions, provide a 2 to 3 sentence concise, tailored answer grounded in the candidate's resume skills and experience.
+6. For certifications or credential questions where none appear in the resume, answer "None" (or "No" if binary).
+7. Respond as JSON only: {"answer":"<your answer>","confidence":<0.0-1.0>}. If you are not at least 0.65 confident, set confidence below 0.65.`;
 
   const candidateEvidence = buildQuestionRelevantEvidence(
     field,

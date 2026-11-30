@@ -36,8 +36,8 @@ export class SubmissionQueueDaemon {
   }
 
   public async stop(): Promise<void> {
-    otpResolutionService.stop();
     await this.pool.stop();
+    otpResolutionService.stop();
   }
 
   public getSnapshot(): ReturnType<SubmitterPool['getSnapshot']> {

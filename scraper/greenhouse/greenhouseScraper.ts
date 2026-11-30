@@ -14,6 +14,7 @@ interface GreenhouseApiJob {
   id: number | string;
   title: string;
   updated_at: string;
+  first_published?: string;
   absolute_url: string;
   location?: { name?: string };
   departments?: Array<{ id: number; name: string }>;
@@ -39,6 +40,7 @@ export async function scrapeGreenhouse(
   const total = companies.length;
   let scanned = 0;
   const matchedJobs: ScrapedJob[] = [];
+  const seenCanonicalKeys = new Set<string>();
   const limit = pLimit(25);
 
   const tasks = companies.map(comp =>
@@ -68,6 +70,10 @@ export async function scrapeGreenhouse(
               const dept = j.departments?.map(d => d.name).join(', ') || '';
               const isUS = /(usa|united states)/i.test(loc);
 
+              const canonicalKey = `${token}::${j.id}`;
+              if (seenCanonicalKeys.has(canonicalKey)) continue;
+              seenCanonicalKeys.add(canonicalKey);
+
               const job: ScrapedJob = {
                 id: `gh-${j.id}`,
                 ats: 'greenhouse',
@@ -82,7 +88,7 @@ export async function scrapeGreenhouse(
                 seniority: deriveSeniority(j.title || ''),
                 jobUrl: j.absolute_url,
                 applyUrl: `${j.absolute_url}#app`,
-                updatedAt: j.updated_at,
+                updatedAt: j.first_published || j.updated_at,
                 description: j.content || ''
               };
 

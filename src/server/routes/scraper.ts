@@ -94,7 +94,7 @@ class ScraperRunner {
       try {
         const jobs: ScrapedJob[] = [];
 
-        if (ats === 'greenhouse' || ats === 'both') {
+        if ((ats === 'greenhouse' || ats === 'both' || ats === 'all') && !this.abortController?.signal.aborted) {
           const ghModulePath = pathToFileURL(path.resolve('scraper/greenhouse/greenhouseScraper.ts')).href;
           const { scrapeGreenhouse } = (await import(ghModulePath)) as {
             scrapeGreenhouse: (
@@ -117,7 +117,7 @@ class ScraperRunner {
           jobs.push(...ghJobs);
         }
 
-        if ((ats === 'ashby' || ats === 'both') && !this.abortController?.signal.aborted) {
+        if ((ats === 'ashby' || ats === 'both' || ats === 'all') && !this.abortController?.signal.aborted) {
           const prevScanned = this.progress.companiesScanned;
           const prevTotal = this.progress.totalCompanies;
           const ashbyModulePath = pathToFileURL(path.resolve('scraper/ashby/ashbyScraper.ts')).href;
@@ -140,6 +140,31 @@ class ScraperRunner {
             this.abortController?.signal
           );
           jobs.push(...ashbyJobs);
+        }
+
+        if ((ats === 'lever' || ats === 'all') && !this.abortController?.signal.aborted) {
+          const prevScanned = this.progress.companiesScanned;
+          const prevTotal = this.progress.totalCompanies;
+          const leverModulePath = pathToFileURL(path.resolve('scraper/lever/leverScraper.ts')).href;
+          const { scrapeLever } = (await import(leverModulePath)) as {
+            scrapeLever: (
+              opts: ScrapeFilterOptions,
+              onProgress: (scanned: number, total: number, matched: number, comp?: string) => void,
+              signal?: AbortSignal
+            ) => Promise<ScrapedJob[]>;
+          };
+
+          const leverJobs = await scrapeLever(
+            options,
+            (scanned, total, matched, comp) => {
+              this.progress.companiesScanned = prevScanned + scanned;
+              this.progress.totalCompanies = prevTotal + total;
+              this.progress.matchedJobsCount = jobs.length + matched;
+              this.progress.currentCompany = comp;
+            },
+            this.abortController?.signal
+          );
+          jobs.push(...leverJobs);
         }
 
         this.results = jobs;

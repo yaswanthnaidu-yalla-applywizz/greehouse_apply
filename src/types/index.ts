@@ -23,7 +23,8 @@ export type ScannedFieldType =
   | 'radio'
   | 'checkbox'
   | 'file'
-  | 'location_autocomplete';
+  | 'location_autocomplete'
+  | 'url';
 
 export type FieldClassification = 'answerable' | 'system_field' | 'system_widget';
 export type FieldFamily =
@@ -91,6 +92,9 @@ export interface ScannedField {
   label: string;
   /** Whether the field is mandatory for submission */
   isRequired: boolean;
+  required?: boolean;
+  is_required?: boolean;
+  corporateDefaultHint?: string;
   /** Extracted option labels/values for dropdown (select) and radio button groups */
   options?: string[];
   /** Whether the option list is exhaustive; false means the live control must validate the answer. */

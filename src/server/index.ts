@@ -97,6 +97,7 @@ import { isSandboxMode } from '../db/sandboxClient.js';
 import { isValidCsvUploadObjectName } from '../candidate/csvUploadValidation.js';
 import { SubmissionQueueDaemon } from '../submitter/queueWorker.js';
 import { emailProofWorkerPool } from '../submitter/emailProofWorkerPool.js';
+import { createServerCleanup } from './serverCleanup.js';
 import {
   demoApplication,
   demoSegment,
@@ -921,16 +922,13 @@ export function startServer(
     void emailProofWorkerPool.start();
   });
 
-  const cleanup = async () => {
-    await emailProofWorkerPool.stop().catch(() => {});
-    otpResolutionService.stop();
-    await sweepStaleApplications().catch(() => {});
-    await browserManager.closeAll().catch(() => {});
-    if (process.env.ENABLE_QUEUE_WORKER === 'true') {
-      // Allow in-flight Playwright workers to finish
-      log.info('[Server] 🧹 Shutting down background queue daemon...');
-    }
-  };
+  const cleanup = createServerCleanup([
+    async () => { await getQueueDaemon()?.stop(); },
+    () => emailProofWorkerPool.stop(),
+    () => { otpResolutionService.stop(); },
+    () => sweepStaleApplications(),
+    () => browserManager.closeAll(),
+  ]);
   process.once('SIGINT', cleanup);
   process.once('SIGTERM', cleanup);
 

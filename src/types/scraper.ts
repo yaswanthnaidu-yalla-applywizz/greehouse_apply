@@ -1,8 +1,8 @@
-export type AtsType = 'greenhouse' | 'ashby' | 'both';
+export type AtsType = 'greenhouse' | 'ashby' | 'lever' | 'all' | 'both';
 
 export interface ScrapedJob {
   id: string;
-  ats: 'greenhouse' | 'ashby';
+  ats: 'greenhouse' | 'ashby' | 'lever';
   companyName: string;
   companyToken: string;
   title: string;

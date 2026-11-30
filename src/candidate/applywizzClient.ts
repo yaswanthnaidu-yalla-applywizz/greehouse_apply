@@ -211,7 +211,9 @@ export class ApplyWizzClient {
           if (cached?.applywizzId) {
             return { profile: enforceCandidateDefaults(cached as ApplyWizzCandidateProfile), raw: {} };
           }
-        } catch {}
+        } catch (cacheErr: unknown) {
+          log.warn(`[ApplyWizz] Failed to parse local cached profile for ${cleanId}:`, cacheErr instanceof Error ? cacheErr.message : String(cacheErr));
+        }
       }
       throw err;
     }
@@ -288,7 +290,9 @@ export class ApplyWizzClient {
         if (stats.size > 100) {
           return destinationPath;
         }
-      } catch {}
+      } catch (statErr: unknown) {
+        log.warn(`[ApplyWizz] Could not inspect local resume file ${destinationPath}:`, statErr instanceof Error ? statErr.message : String(statErr));
+      }
     }
 
     if (!resumeUrl || typeof resumeUrl !== 'string' || resumeUrl.trim().length === 0) {

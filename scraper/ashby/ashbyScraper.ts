@@ -46,6 +46,7 @@ export async function scrapeAshby(
   const total = companies.length;
   let scanned = 0;
   const matchedJobs: ScrapedJob[] = [];
+  const seenCanonicalKeys = new Set<string>();
   const limit = pLimit(25);
 
   const tasks = companies.map(comp =>
@@ -80,6 +81,10 @@ export async function scrapeAshby(
               const isRemote = j.isRemote ?? /remote|anywhere/i.test(loc);
               const dept = [j.department, j.team].filter(Boolean).join(' - ');
               const isUS = /(usa|united states)/i.test(allLocs) || (j as any).address?.postalAddress?.addressCountry === 'USA';
+
+              const canonicalKey = `${slug}::${j.id}`;
+              if (seenCanonicalKeys.has(canonicalKey)) continue;
+              seenCanonicalKeys.add(canonicalKey);
 
               const job: ScrapedJob = {
                 id: `ashby-${j.id}`,

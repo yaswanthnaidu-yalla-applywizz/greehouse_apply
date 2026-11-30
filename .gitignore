@@ -118,6 +118,9 @@ scratch_screenshots/
 
 # Ignore all one-off scripts by default; whitelist only maintained/operational scripts
 scripts/*
+!scripts/ai-agent/
+!scripts/ai-agent/task1Baseline.ts
+!scripts/ai-agent/task1Cases.ts
 !scripts/auditChoiceMetadata.ts
 !scripts/demo.ts
 !scripts/syncDemoFixture31428.ts

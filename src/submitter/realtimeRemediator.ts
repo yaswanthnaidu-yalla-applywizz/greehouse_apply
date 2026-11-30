@@ -183,8 +183,11 @@ function buildCandidateEvidenceSummary(context: RemediationCandidateContext): st
   }
 
   // 3. Additional Profile Details (from ApplyWizz API payload)
-  const additionalInfo = p.raw_api_payload?.additional_information;
-  if (additionalInfo && typeof additionalInfo === 'object') {
+  const additionalInfo = {
+    ...(p.raw_api_payload?.demographics || {}),
+    ...(p.raw_api_payload?.additional_information || {}),
+  };
+  if (Object.keys(additionalInfo).length > 0) {
     for (const [k, v] of Object.entries(additionalInfo)) {
       if (v !== undefined && v !== null && typeof v !== 'object') {
         facts.push(`${k.replace(/_/g, ' ')}: ${String(v)}`);
@@ -226,6 +229,38 @@ ${p.resume_text.slice(0, 1000).trim()}`);
   }
 
   return facts.join('\n');
+}
+
+function candidateHasFieldEvidence(field: RemediationField, context: RemediationCandidateContext): boolean | undefined {
+  const label = field.label.toLowerCase();
+  const isWorkArrangement = /\b(?:onsite|on-site|office attendance|office days?|hybrid|work arrangement|work mode)\b/i.test(label);
+  const isSensitive = /\b(?:demographic|eeoc|diversity|sexual orientation|gender identity|transgender|ethnicity|race|hispanic|latino|disability|veteran|pronouns?)\b/i.test(label);
+  if (!isWorkArrangement && !isSensitive) return undefined;
+
+  const rawPayload = context.profile.raw_api_payload;
+  const additionalInfo = {
+    ...(rawPayload?.demographics || {}),
+    ...(rawPayload?.additional_information || {}),
+  };
+  if (Object.keys(additionalInfo).length === 0) return false;
+
+  const normalizedLabel = label.replace(/[^a-z]/g, '');
+  return Object.entries(additionalInfo).some(([key, value]) => {
+    if (value === null || value === undefined || typeof value === 'object' || !String(value).trim()) return false;
+    const normalizedKey = key.toLowerCase().replace(/[^a-z]/g, '');
+    if (isWorkArrangement) return /onsite|hybrid|workarrangement|workmode|officeattendance|officedays/.test(normalizedKey);
+    if (/sexualorientation/.test(normalizedLabel)) return /sexualorientation/.test(normalizedKey);
+    if (/transgender/.test(normalizedLabel)) return /transgender/.test(normalizedKey);
+    if (/genderidentity/.test(normalizedLabel)) return /genderidentity/.test(normalizedKey);
+    if (/hispanic|latino/.test(normalizedLabel)) return /hispanic|latino/.test(normalizedKey);
+    if (/ethnicity/.test(normalizedLabel)) return /ethnicity/.test(normalizedKey);
+    if (/\bgender\b/i.test(label) || /gender/.test(normalizedLabel)) return /^gender$/.test(normalizedKey);
+    if (/race/.test(normalizedLabel)) return /race/.test(normalizedKey);
+    if (/disability/.test(normalizedLabel)) return /disability/.test(normalizedKey);
+    if (/veteran/.test(normalizedLabel)) return /veteran|military/.test(normalizedKey);
+    if (/pronoun/.test(normalizedLabel)) return /pronoun/.test(normalizedKey);
+    return /demographic|eeoc|diversity/.test(normalizedKey);
+  });
 }
 
 /**
@@ -376,14 +411,15 @@ export async function resolveRemediationAnswer(
 
   // Deterministic Policy: File upload / resume attachment
   const isResumeField =
-    field.type === 'file' ||
-    /(?:resume|cv|curriculum vitae)\b/i.test(field.label) ||
-    field.fieldId.toLowerCase().includes('resume');
-  if (isResumeField) {
+    /\b(?:resume|cv|curriculum vitae)\b/i.test(field.label) ||
+    /(?:^|[^a-z])(?:resume|cv)(?:$|[^a-z])/i.test(field.fieldId);
+  if (field.type === 'file' && !isResumeField) return null;
+  if (field.type === 'file' && isResumeField) {
     const resumePath =
       context.resumeLocalPath ||
       (context.profile as any)?.resume_local_path ||
-      'resumes/my-resume.pdf';
+      '';
+    if (!resumePath.trim()) return null;
     log.info(`[Realtime Remediator] Applied deterministic file upload resolution for "${field.label}": "${resumePath}"`);
     return {
       fieldId: field.fieldId,
@@ -395,6 +431,25 @@ export async function resolveRemediationAnswer(
       source: 'ai_realtime_remediated',
     };
   }
+
+  const isSensitiveField = /\b(?:demographic|eeoc|diversity|sexual orientation|gender identity|transgender|ethnicity|race|hispanic|latino|disability|veteran|pronouns?)\b/i.test(field.label);
+  const matchingEvidence = candidateHasFieldEvidence(field, context);
+  if (isSensitiveField && hasOptions) {
+    const declineOption = field.options!.find((option) => /\b(?:prefer not to|decline|choose not to disclose|rather not)\b/i.test(option));
+    if (declineOption) {
+      return {
+        fieldId: field.fieldId,
+        value: declineOption,
+        chosenOptionLabel: declineOption,
+        confidence: 1,
+        reasoning: 'Used the available decline option under the sensitive-question policy.',
+        issueFaced: `Automation left sensitive question "${field.label}" uncommitted on the live page.`,
+        issueFixed: `Selected the available decline option "${declineOption}".`,
+        source: 'ai_realtime_remediated',
+      };
+    }
+  }
+  if (matchingEvidence === false) return null;
 
   // Deterministic standard profile link attributes (LinkedIn, GitHub, Portfolio, Website)
   const isLinkField =
@@ -437,10 +492,9 @@ Rules:
 1. If options are provided, you MUST select an answer that best represents the candidate from those options.
 2. For demographic, EEOC, diversity, sexual orientation, or gender identity questions:
    - If "Decline to state", "I choose not to disclose", "Prefer not to say", or similar option exists, select it.
-   - For free-form text on sexual orientation or identity, provide "Decline to state" (or "Heterosexual" if candidate evidence supports it).
-   - For transgender status questions: provide "No" (or "Decline to state" if options exist).
+   - Otherwise answer only from explicit candidate evidence for that specific topic; if it is absent, return an empty answer with low confidence.
    - For protected veteran questions: map truthfully from candidate facts (e.g. "I am not a protected veteran" -> "No").
-3. For onsite / office attendance / hybrid willingness questions: provide "Yes" (candidate is willing and flexible).
+3. For onsite / office attendance / hybrid willingness questions, answer only from explicit candidate-provided work-arrangement evidence. Never infer willingness from location or job details; if evidence is absent, return an empty answer with low confidence.
 4. For Yes/No questions on work authorization:
    - If candidate is US Citizen/Permanent Resident, they do NOT require sponsorship (Sponsorship = "No", Authorized = "Yes").
 4. In "issueFaced", concisely explain what issue the automation encountered on the live form (e.g., "Automation left required radio unselected on page; options required specific phrasing").
@@ -596,17 +650,27 @@ export async function remediateUncommittedFields(
     resumeLocalPath: options.resumeLocalPath,
   };
 
-  // 2. Iterate each uncommitted field
+  // 2. Iterate each uncommitted field. Fields that are not in the DOM yet may
+  // become available after an earlier answer triggers a conditional form step.
   const sessionItems: SessionRemediationItem[] = [];
+  const attemptedLabels = new Set<string>();
+  let pendingLabels = [...labelsToProcess];
 
-  for (const label of labelsToProcess) {
+  while (pendingLabels.length > 0) {
+    const passStartRemediatedCount = result.remediatedCount;
+    const notYetRendered: string[] = [];
+
+    for (const label of pendingLabels) {
     if (Date.now() > deadline) {
       result.errors.push(`Remediation aborted: timeout exceeded (${timeoutMs}ms limit).`);
       break;
     }
 
     const humanLabel = translateTechnicalLabel(label);
-    result.attemptedCount++;
+    if (!attemptedLabels.has(label)) {
+      attemptedLabels.add(label);
+      result.attemptedCount++;
+    }
     log.info(`[Realtime Remediator] [${result.attemptedCount}/${labelsToProcess.length}] Remediating "${label}" (human: "${humanLabel}")...`);
 
     try {
@@ -616,19 +680,7 @@ export async function remediateUncommittedFields(
         scraped = await scrapeLiveFieldFromDom(page, humanLabel);
       }
       if (!scraped) {
-        const errorMsg = `Field "${label}" could not be located in live DOM.`;
-        result.errors.push(errorMsg);
-        sessionItems.push({
-          fieldId: label.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 64) || 'unlocated_field',
-          label,
-          controlType: 'unknown',
-          status: 'failed_closed',
-          issueFaced: `Automation left required field "${label}" uncommitted; field locator could not find it in DOM.`,
-          issueFixed: 'Could not remediate: control not accessible in live DOM.',
-          value: null,
-          failureReason: errorMsg,
-          attemptedAt: new Date().toISOString(),
-        });
+        notYetRendered.push(label);
         continue;
       }
 
@@ -722,6 +774,28 @@ export async function remediateUncommittedFields(
     } catch (fieldErr: any) {
       result.errors.push(`Error during remediation of "${label}": ${fieldErr.message}`);
     }
+    }
+
+    if (notYetRendered.length === 0) break;
+    if (result.remediatedCount === passStartRemediatedCount) {
+      for (const label of notYetRendered) {
+        const errorMsg = `Field "${label}" could not be located in live DOM after available same-page actions.`;
+        result.errors.push(errorMsg);
+        sessionItems.push({
+          fieldId: label.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 64) || 'unlocated_field',
+          label,
+          controlType: 'unknown',
+          status: 'failed_closed',
+          issueFaced: `Automation left required field "${label}" uncommitted; field locator could not find it in DOM.`,
+          issueFixed: 'Could not remediate: control did not become accessible in the live DOM.',
+          value: null,
+          failureReason: errorMsg,
+          attemptedAt: new Date().toISOString(),
+        });
+      }
+      break;
+    }
+    pendingLabels = notYetRendered;
   }
 
   // Build aggregated session report

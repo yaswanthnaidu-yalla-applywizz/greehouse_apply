@@ -333,6 +333,7 @@ The codebase was decomposed from earlier monolithic files into cohesive submodul
 | `proof_captured_at` | TIMESTAMPTZ | |
 | `dry_run_screenshot_url` | TEXT | |
 | `submitted_at` | TIMESTAMPTZ | |
+| `submission_intent_at` | TIMESTAMPTZ | Final ATS submit action may have reached the employer; kept separate from confirmed `submitted_at` (Migration **050**) |
 | `retry_count` | INTEGER | Bounded retries; max 3 before `FAILED` |
 | `scheduled_not_before` | TIMESTAMPTZ | Ashby rate-limit timestamp (Migration **036/037**) |
 | `error_message` | TEXT | |
@@ -442,6 +443,7 @@ The codebase was decomposed from earlier monolithic files into cohesive submodul
 - `036` ats_and_ashby_schedule
 - `037` ashby_rate_limit_rpc
 - `048` ai_answer_reviews (two-level review schema, review events, idempotency keys)
+- `050` submission_intent_marker (nullable, no historical backfill)
 - `latest` combined
 
 ## Dashboard roles (email map — no DB)

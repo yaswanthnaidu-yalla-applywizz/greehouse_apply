@@ -23,6 +23,7 @@ export async function consolidateSeeds() {
   console.log('Consolidating seeds...');
   const ghMap = new Map<string, CompanyEntry>();
   const ashbyMap = new Map<string, CompanyEntry>();
+  const leverMap = new Map<string, CompanyEntry>();
 
   const xlsxPath = 'C:\\\\Users\\\\yaswa\\\\Downloads\\\\greenhouse (1).xlsx';
   if (fs.existsSync(xlsxPath.replace(/\\\\/g, '\\'))) {
@@ -101,19 +102,23 @@ with zipfile.ZipFile(xlsx_path, 'r') as z:
           }
         } else if (vendor === 'ashby' && slug && !slug.includes(' ')) {
           ashbyMap.set(slug, { token: slug, name });
+        } else if (vendor === 'lever' && slug && !slug.includes(' ')) {
+          leverMap.set(slug, { token: slug, name });
         }
       }
     }
-    console.log(`Aggregated ${ghMap.size} Greenhouse tokens, ${ashbyMap.size} Ashby tokens.`);
+    console.log(`Aggregated ${ghMap.size} Greenhouse tokens, ${ashbyMap.size} Ashby tokens, ${leverMap.size} Lever tokens.`);
   } catch (err) {
     console.error('Error fetching CSV:', err);
   }
 
   fs.mkdirSync('scraper/greenhouse', { recursive: true });
   fs.mkdirSync('scraper/ashby', { recursive: true });
+  fs.mkdirSync('scraper/lever', { recursive: true });
 
   fs.writeFileSync('scraper/greenhouse/greenhouse_companies.json', JSON.stringify(Array.from(ghMap.values()), null, 2));
   fs.writeFileSync('scraper/ashby/ashby_companies.json', JSON.stringify(Array.from(ashbyMap.values()), null, 2));
+  fs.writeFileSync('scraper/lever/lever_companies.json', JSON.stringify(Array.from(leverMap.values()), null, 2));
   console.log('Saved seed files.');
 }
 

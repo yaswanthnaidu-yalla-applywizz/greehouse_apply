@@ -30,6 +30,7 @@ import { matchChoiceOption } from '../utils/choiceOptions.js';
 import { observeAtsVerification, type VerificationObservation, isVerificationResource } from './atsVerification.js';
 import { humanType as sharedHumanType, pauseBetweenFields as sharedPauseBetweenFields } from './humanCadence.js';
 import { updateStatus } from '../db/applications/crud.js';
+import { clickWithPersistedSubmissionIntent, recordSubmissionIntent } from '../db/applicationRecovery.js';
 import { uploadFailedScreenshot } from '../db/storage.js';
 import { emitFailureDiagnostic } from '../utils/failureDiagnostics.js';
 
@@ -45,6 +46,7 @@ export interface LeverSubmitOptions {
   useProxy?: boolean;
   onTelemetry?: (telemetry: LeverSubmissionTelemetry) => void;
   preloadedResumePath?: string;
+  recordSubmissionIntentFn?: (id: string) => Promise<string>;
 }
 
 export interface LeverSubmitResult {
@@ -56,6 +58,7 @@ export interface LeverSubmitResult {
   verificationFailure?: VerificationFailureDetails;
   submitClicked: boolean;
   submitClickedAt: string | null;
+  submissionIntentAttempted?: boolean;
   hcaptchaDetected: boolean;
   hcaptchaSilentPass: boolean;
   challengeType: 'none' | 'hcaptcha' | 'cloudflare' | 'unknown';
@@ -531,6 +534,7 @@ export async function executeLeverSubmit(options: LeverSubmitOptions): Promise<L
   let context: BrowserContext | null = null;
   let page: Page | null = null;
   let submitClicked = false;
+  let submissionIntentAttempted = false;
   let submitClickedAt: string | null = null;
   let failureScreenshot: Buffer | undefined;
 
@@ -653,11 +657,20 @@ export async function executeLeverSubmit(options: LeverSubmitOptions): Promise<L
     const outcomeBaseline = await captureLeverSubmitOutcomeBaseline(page);
     // Record intent before invoking the one permitted Apply click. If click throws,
     // the catch result still records that submission may have reached the page.
-    submitClicked = true;
-    submitClickedAt = new Date().toISOString();
-    telemetry.submitClickedAt = submitClickedAt;
-    options.onTelemetry?.(telemetry);
-    await submitBtn.click({ timeout: 5000 });
+    if (!application.id) throw new Error('Cannot submit without a persisted application id for crash recovery.');
+    await clickWithPersistedSubmissionIntent(
+      () => (options.recordSubmissionIntentFn || recordSubmissionIntent)(application.id!),
+      async () => {
+        submitClicked = true;
+        options.onTelemetry?.(telemetry);
+        await submitBtn.click({ timeout: 5000 });
+      },
+      () => { submissionIntentAttempted = true; },
+      (intentAt) => {
+        submitClickedAt = intentAt;
+        telemetry.submitClickedAt = intentAt;
+      }
+    );
 
     // 7. Telemetry & bounded completion evaluation
     telemetry.stage = 'HCAPTCHA_EVALUATED';
@@ -696,6 +709,7 @@ export async function executeLeverSubmit(options: LeverSubmitOptions): Promise<L
           : {}),
       submitClicked,
       submitClickedAt,
+      submissionIntentAttempted,
       hcaptchaDetected: hasHcaptcha,
       hcaptchaSilentPass: Boolean(telemetry.hcaptchaSilentPass),
       challengeType: telemetry.challengeType || 'none',
@@ -720,6 +734,7 @@ export async function executeLeverSubmit(options: LeverSubmitOptions): Promise<L
       failureScreenshot,
       submitClicked,
       submitClickedAt,
+      submissionIntentAttempted,
       hcaptchaDetected: Boolean(telemetry.hcaptchaDetected),
       hcaptchaSilentPass: false,
       challengeType: 'none',
@@ -737,6 +752,7 @@ export async function submitLeverApplication(
     headless?: boolean;
     preloadedResumePath?: string;
     updateStatusFn?: (id: string, status: any, extra?: any) => Promise<any>;
+    recordSubmissionIntentFn?: (id: string) => Promise<string>;
   } = {}
 ): Promise<LiveSubmitResult> {
   const applicationId = application.id || application.applywizz_id;
@@ -766,6 +782,7 @@ export async function submitLeverApplication(
       profile,
       headless: options.headless,
       preloadedResumePath: localResumePath,
+      recordSubmissionIntentFn: options.recordSubmissionIntentFn,
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'Lever submission failed.';
@@ -782,7 +799,11 @@ export async function submitLeverApplication(
     };
   } finally {
     if (shouldCleanupResume && localResumePath && fs.existsSync(localResumePath)) {
-      try { fs.unlinkSync(localResumePath); } catch {}
+      try {
+        fs.unlinkSync(localResumePath);
+      } catch (unlinkErr: unknown) {
+        log.warn(`[LeverSubmit] Failed to unlink temp resume ${localResumePath}:`, unlinkErr instanceof Error ? unlinkErr.message : String(unlinkErr));
+      }
     }
   }
 
@@ -793,6 +814,7 @@ export async function submitLeverApplication(
     errorMessage: result.error,
     submitClicked: result.submitClicked,
     submitClickedAt: result.submitClickedAt,
+    submissionIntentAttempted: result.submissionIntentAttempted,
     retryReason: null,
     verificationFailure: result.verificationFailure,
   };
@@ -851,7 +873,7 @@ export async function submitLeverApplication(
   }
   let terminalResult = { ...baseResult, proofFailedUrl };
   try {
-    const persisted = await statusUpdater(applicationId, result.success ? 'APPLIED' : 'FAILED', {
+    const persisted = await statusUpdater(applicationId, result.success ? 'APPLIED' : result.submissionIntentAttempted ? 'APPLYING' : 'FAILED', {
       ...(result.success ? {} : { error_message: result.error || 'Lever submission failed.' }),
       ...(proofFailedUrl ? { proof_failed_url: proofFailedUrl, proof_failed_captured_at: new Date().toISOString() } : {}),
       error_details: errorDetails,
