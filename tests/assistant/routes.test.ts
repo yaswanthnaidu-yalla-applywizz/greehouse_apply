@@ -5,6 +5,9 @@ import { createServer as createHttpServer } from 'node:http';
 import { createAssistantRouter } from '../../src/server/routes/assistant.js';
 import { createAssistantStore } from '../../src/assistant/store.js';
 import { canTransitionAssistantRun, type AssistantStore } from '../../src/assistant/types.js';
+import { createWizardService } from '../../src/assistant/wizard.js';
+import type { ScannedJobTemplate } from '../../src/types/index.js';
+import { generateFingerprint } from '../../src/resolver/fingerprint.js';
 
 function fixtureClient() {
   const runs = new Map<string, any>();
@@ -38,6 +41,38 @@ function fixtureClient() {
         addEvent(run.id, args.p_actor_id, args.p_event_type, args.p_payload);
         return { data: run, error: null };
       }
+      if (name === 'assistant_update_inputs') {
+        const run = runs.get(args.p_run_id);
+        if (!run || run.owner_id !== args.p_owner_id || run.version !== args.p_expected_version || run.state !== 'awaiting_input') return { data: null, error: null };
+        if ((args.p_url && run.url && args.p_url !== run.url) || (args.p_awl_id && run.awl_id && args.p_awl_id !== run.awl_id)) return { data: null, error: null };
+        run.ats = run.ats ?? args.p_ats;
+        run.url = run.url ?? args.p_url;
+        run.awl_id = run.awl_id ?? args.p_awl_id;
+        run.version += 1;
+        addEvent(run.id, args.p_actor_id, 'input_received', args.p_payload);
+        return { data: run, error: null };
+      }
+      if (name === 'assistant_update_progress') {
+        const run = runs.get(args.p_run_id);
+        if (!run || run.owner_id !== args.p_owner_id || run.version !== args.p_expected_version || run.state !== args.p_expected_state) return { data: null, error: null };
+        if (args.p_template_snapshot && !run.template_snapshot) run.template_snapshot = args.p_template_snapshot;
+        if (args.p_application_id) run.application_id = args.p_application_id;
+        if (args.p_recovery_count != null) run.recovery_count = args.p_recovery_count;
+        run.version += 1;
+        addEvent(run.id, args.p_actor_id, args.p_event_type, args.p_payload);
+        return { data: run, error: null };
+      }
+      if (name === 'assistant_complete_answer') {
+        const run = runs.get(args.p_run_id);
+        if (!run || run.owner_id !== args.p_owner_id || run.version !== args.p_expected_version || run.state !== 'answering' || (args.p_state === 'awaiting_confirmation' && run.action !== 'apply')) return { data: null, error: null };
+        run.state = args.p_state;
+        run.version += 1;
+        run.updated_at = new Date().toISOString();
+        addEvent(run.id, args.p_actor_id, 'answer_saved', args.p_answer_payload);
+        addEvent(run.id, args.p_actor_id, 'resolution_ready', args.p_resolution_payload);
+        addEvent(run.id, args.p_actor_id, args.p_transition_type, args.p_transition_payload);
+        return { data: run, error: null };
+      }
       throw new Error(`Unexpected RPC: ${name}`);
     },
     from(table: string) {
@@ -61,12 +96,13 @@ function fixtureClient() {
   };
 }
 
-async function withServer(run: (baseUrl: string, store: AssistantStore) => Promise<void>) {
+async function withServer(run: (baseUrl: string, store: AssistantStore) => Promise<void>, wizardFactory?: Parameters<typeof createAssistantRouter>[0]['wizardFactory']) {
   const store = createAssistantStore(fixtureClient() as any);
   const app = express();
   app.use(express.json());
   app.use(createAssistantRouter({
     storeFactory: () => store,
+    ...(wizardFactory ? { wizardFactory } : {}),
     authenticate: (req: any, _res, next) => {
       const [id, role] = String(req.headers['x-test-principal'] || '').split(':');
       req.user = { id, role };
@@ -120,4 +156,76 @@ test('HTTP confirmation is one-time and reserves a distinct non-success state', 
     assert.equal(duplicate.status, 409);
     assert.equal((await store.get(run.id, owner))?.state, 'confirmation_recorded');
   });
+});
+
+test('wizard creation, initial input, and explicit template reads use owner-scoped service routes', async () => {
+  const template: ScannedJobTemplate = {
+    jobUrl: 'https://boards.greenhouse.io/acme/jobs/123', companyName: 'Acme', jobTitle: 'Engineer',
+    fields: [{ fieldId: 'name', name: 'name', type: 'text', label: 'Name', isRequired: true }],
+    scannedAt: new Date(0).toISOString(), isExpired: false, ats: 'greenhouse',
+  };
+  await withServer(async (baseUrl) => {
+    const owner = '11111111-1111-4111-8111-111111111111';
+    const headers = { 'content-type': 'application/json', 'x-test-principal': `${owner}:admin` };
+    const created = await fetch(`${baseUrl}/`, { method: 'POST', headers, body: JSON.stringify({ action: 'scan' }) });
+    assert.equal(created.status, 201);
+    const { run } = await created.json() as { run: { id: string; templateSnapshot: unknown } };
+    assert.equal(run.templateSnapshot, null);
+
+    const resumed = await fetch(`${baseUrl}/${run.id}/input`, { method: 'POST', headers, body: JSON.stringify({ jobUrl: template.jobUrl }) });
+    assert.equal(resumed.status, 200, JSON.stringify(await resumed.clone().json()));
+    const resumedRun = await resumed.json() as { run: { state: string; templateSnapshot: unknown } };
+    assert.equal(resumedRun.run.state, 'scanning');
+    assert.equal(resumedRun.run.templateSnapshot, null);
+
+    const read = await fetch(`${baseUrl}/${run.id}/template`, { headers });
+    assert.equal(read.status, 200);
+    assert.equal((await read.json() as { template: ScannedJobTemplate }).template.jobTitle, 'Engineer');
+    const denied = await fetch(`${baseUrl}/${run.id}/template`, { headers: { 'x-test-principal': '22222222-2222-4222-8222-222222222222:admin' } });
+    assert.equal(denied.status, 404);
+
+    const answerRunResponse = await fetch(`${baseUrl}/`, { method: 'POST', headers, body: JSON.stringify({ action: 'resolve', url: template.jobUrl, awlId: 'AWL-TEST' }) });
+    assert.equal(answerRunResponse.status, 201);
+    const { run: answerRun } = await answerRunResponse.json() as { run: { id: string; state: string } };
+    assert.equal(answerRun.state, 'resolving');
+    const fingerprint = generateFingerprint(template.fields[0].label, template.fields[0].type);
+    const answered = await fetch(`${baseUrl}/${answerRun.id}/input`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ fingerprint, answer: 'A synthetic candidate answer' }),
+    });
+    assert.equal(answered.status, 200, JSON.stringify(await answered.clone().json()));
+    assert.equal((await answered.json() as { message: string }).message, 'Answer saved to the candidate QA bank.');
+  }, (principal, store) => createWizardService({
+    ownerId: principal.id, ownerRole: principal.role, store,
+    validateUrl: async () => ({ ats: 'greenhouse', url: template.jobUrl }),
+    scan: async () => template,
+    loadCandidate: async () => ({ applywizz_id: 'AWL-TEST', client_name: 'Synthetic Candidate' }),
+    saveAnswer: async () => {},
+    resolve: async (_awlId, scanned) => ({
+      applywizzId: 'AWL-TEST', candidateName: 'Synthetic Candidate', jobUrl: scanned.jobUrl,
+      companyName: scanned.companyName, jobTitle: scanned.jobTitle, status: 'READY_FOR_REVIEW',
+      resolvedFields: scanned.fields.map((field) => ({
+        fieldId: field.fieldId, name: field.name, type: field.type, label: field.label,
+        value: '', source: 'unresolved', resolvedByTier: null, confidence: 0, isRequired: true,
+      })),
+    }),
+  }));
+});
+
+test('HTTP API returns scan unavailability and persists failure without a template', async () => {
+  const url = 'https://boards.greenhouse.io/acme/jobs/123';
+  await withServer(async (baseUrl) => {
+    const owner = '11111111-1111-4111-8111-111111111111';
+    const headers = { 'content-type': 'application/json', 'x-test-principal': `${owner}:admin` };
+    const response = await fetch(`${baseUrl}/`, { method: 'POST', headers, body: JSON.stringify({ action: 'scan', url }) });
+    assert.equal(response.status, 503);
+    assert.match((await response.json() as { error: string }).error, /OS network boundary/);
+    const stored = await fetch(`${baseUrl}/33333333-3333-4333-8333-333333333333`, { headers });
+    const payload = await stored.json() as { run: { state: string; templateSnapshot: unknown } };
+    assert.equal(payload.run.state, 'failed');
+    assert.equal(payload.run.templateSnapshot, null);
+  }, (principal, store) => createWizardService({
+    ownerId: principal.id, ownerRole: principal.role, store,
+    validateUrl: async () => ({ ats: 'greenhouse', url }),
+  }));
 });

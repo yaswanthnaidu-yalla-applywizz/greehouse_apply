@@ -4,6 +4,7 @@ export type AssistantRunState =
   | 'awaiting_input'
   | 'scanning'
   | 'resolving'
+  | 'answering'
   | 'awaiting_confirmation'
   | 'confirmation_recorded'
   | 'submitting'
@@ -17,8 +18,9 @@ export type AssistantRole = 'admin' | 'dev';
 const assistantTransitions: Record<AssistantRunState, ReadonlySet<AssistantRunState>> = {
   awaiting_input: new Set(['scanning', 'failed', 'cancelled']),
   scanning: new Set(['resolving', 'awaiting_captcha', 'failed', 'cancelled']),
-  resolving: new Set(['awaiting_confirmation', 'awaiting_captcha', 'failed', 'cancelled']),
-  awaiting_confirmation: new Set(['confirmation_recorded', 'failed', 'cancelled']),
+  resolving: new Set(['answering', 'awaiting_confirmation', 'awaiting_captcha', 'failed', 'cancelled']),
+  answering: new Set(['resolving', 'awaiting_confirmation', 'failed']),
+  awaiting_confirmation: new Set(['answering', 'confirmation_recorded', 'failed', 'cancelled']),
   confirmation_recorded: new Set(['submitting', 'cancelled']),
   submitting: new Set(['awaiting_captcha', 'confirmed', 'unconfirmed', 'failed', 'cancelled']),
   awaiting_captcha: new Set(['scanning', 'resolving', 'submitting', 'failed', 'cancelled']),
@@ -68,5 +70,10 @@ export interface AssistantStore {
   listEvents(runId: string, ownerId: string, afterId?: number): Promise<AssistantRunEvent[] | null>;
   appendEvent(runId: string, ownerId: string, actorId: string, type: string, payload: unknown): Promise<AssistantRunEvent | null>;
   transition(runId: string, ownerId: string, expectedVersion: number, expectedState: AssistantRunState, state: AssistantRunState, event: { actorId: string; type: string; payload?: unknown }): Promise<AssistantRun | null>;
+  reclaimAnswer(runId: string, ownerId: string, expectedVersion: number, event: { actorId: string; type: string; payload?: unknown }): Promise<AssistantRun | null>;
+  heartbeatAnswer(runId: string, ownerId: string, expectedVersion: number): Promise<boolean>;
+  appendAnswerFailure(runId: string, ownerId: string, expectedVersion: number, actorId: string, payload: unknown): Promise<boolean>;
+  completeAnswer(runId: string, ownerId: string, expectedVersion: number, state: 'resolving' | 'awaiting_confirmation', events: { actorId: string; answerPayload: unknown; resolutionPayload: unknown; transitionType: string; transitionPayload: unknown }): Promise<AssistantRun | null>;
+  updateInputs(runId: string, ownerId: string, expectedVersion: number, update: { ats?: AssistantAts; url?: string; awlId?: string }, event: { actorId: string; type: string; payload?: unknown }): Promise<AssistantRun | null>;
   updateProgress(runId: string, ownerId: string, expectedVersion: number, expectedState: AssistantRunState, update: { templateSnapshot?: unknown; applicationId?: string; recoveryCount?: number }, event: { actorId: string; type: string; payload?: unknown }): Promise<AssistantRun | null>;
 }

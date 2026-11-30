@@ -84,6 +84,56 @@ export function createAssistantStore(client: SupabaseClient = getDbClient()): As
       return row ? toRun(row) : null;
     },
 
+    async reclaimAnswer(runId, ownerId, expectedVersion, event) {
+      const { data, error } = await client.rpc('assistant_reclaim_answer', {
+        p_run_id: runId, p_owner_id: ownerId, p_expected_version: expectedVersion,
+        p_actor_id: event.actorId, p_payload: event.payload ?? {},
+      });
+      fail(error, 'reclaim answer');
+      const row = rpcValue<DbRun>(data);
+      return row ? toRun(row) : null;
+    },
+
+    async heartbeatAnswer(runId, ownerId, expectedVersion) {
+      const { data, error } = await client.rpc('assistant_heartbeat_answer', {
+        p_run_id: runId, p_owner_id: ownerId, p_expected_version: expectedVersion,
+      });
+      fail(error, 'heartbeat answer');
+      return rpcValue<boolean>(data) === true;
+    },
+
+    async appendAnswerFailure(runId, ownerId, expectedVersion, actorId, payload) {
+      const { data, error } = await client.rpc('assistant_append_answer_failure', {
+        p_run_id: runId, p_owner_id: ownerId, p_expected_version: expectedVersion,
+        p_actor_id: actorId, p_payload: payload,
+      });
+      fail(error, 'record answer failure');
+      return rpcValue<boolean>(data) === true;
+    },
+
+    async completeAnswer(runId, ownerId, expectedVersion, state, events) {
+      const { data, error } = await client.rpc('assistant_complete_answer', {
+        p_run_id: runId, p_owner_id: ownerId, p_expected_version: expectedVersion, p_state: state,
+        p_actor_id: events.actorId, p_answer_payload: events.answerPayload,
+        p_resolution_payload: events.resolutionPayload, p_transition_type: events.transitionType,
+        p_transition_payload: events.transitionPayload,
+      });
+      fail(error, 'complete answer');
+      const row = rpcValue<DbRun>(data);
+      return row ? toRun(row) : null;
+    },
+
+    async updateInputs(runId, ownerId, expectedVersion, update, event) {
+      const { data, error } = await client.rpc('assistant_update_inputs', {
+        p_run_id: runId, p_owner_id: ownerId, p_expected_version: expectedVersion,
+        p_ats: update.ats ?? null, p_url: update.url ?? null, p_awl_id: update.awlId ?? null,
+        p_actor_id: event.actorId, p_payload: event.payload ?? {},
+      });
+      fail(error, 'update inputs');
+      const row = rpcValue<DbRun>(data);
+      return row ? toRun(row) : null;
+    },
+
     async updateProgress(runId, ownerId, expectedVersion, expectedState, update, event) {
       if (isTerminalAssistantRunState(expectedState)) {
         throw new Error(`Cannot update progress for terminal assistant run state: ${expectedState}.`);

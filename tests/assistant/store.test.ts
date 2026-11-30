@@ -36,6 +36,37 @@ function fixtureClient() {
         mkEvent(run.id, args.p_actor_id, args.p_event_type, args.p_payload);
         return { data: run, error: null };
       }
+      if (name === 'assistant_reclaim_answer') {
+        const run = runs.get(args.p_run_id);
+        if (!run || run.owner_id !== args.p_owner_id || run.version !== args.p_expected_version || run.state !== 'answering') return { data: null, error: null };
+        run.version += 1;
+        run.updated_at = new Date().toISOString();
+        mkEvent(run.id, args.p_actor_id, 'answer_reclaimed', args.p_payload);
+        return { data: run, error: null };
+      }
+      if (name === 'assistant_heartbeat_answer') {
+        const run = runs.get(args.p_run_id);
+        if (!run || run.owner_id !== args.p_owner_id || run.version !== args.p_expected_version || run.state !== 'answering') return { data: false, error: null };
+        run.updated_at = new Date().toISOString();
+        return { data: true, error: null };
+      }
+      if (name === 'assistant_append_answer_failure') {
+        const run = runs.get(args.p_run_id);
+        if (!run || run.owner_id !== args.p_owner_id || run.version !== args.p_expected_version || run.state !== 'answering') return { data: false, error: null };
+        mkEvent(run.id, args.p_actor_id, 'answer_save_failed', args.p_payload);
+        return { data: true, error: null };
+      }
+      if (name === 'assistant_complete_answer') {
+        const run = runs.get(args.p_run_id);
+        if (!run || run.owner_id !== args.p_owner_id || run.version !== args.p_expected_version || run.state !== 'answering' || (args.p_state === 'awaiting_confirmation' && run.action !== 'apply')) return { data: null, error: null };
+        run.state = args.p_state;
+        run.version += 1;
+        run.updated_at = new Date().toISOString();
+        mkEvent(run.id, args.p_actor_id, 'answer_saved', args.p_answer_payload);
+        mkEvent(run.id, args.p_actor_id, 'resolution_ready', args.p_resolution_payload);
+        mkEvent(run.id, args.p_actor_id, args.p_transition_type, args.p_transition_payload);
+        return { data: run, error: null };
+      }
       if (name === 'assistant_update_progress') {
         const run = runs.get(args.p_run_id);
         if (!run || run.owner_id !== args.p_owner_id || run.version !== args.p_expected_version || run.state !== args.p_expected_state) return { data: null, error: null };
@@ -147,4 +178,34 @@ test('progress mutation is owner, state, and version guarded and keeps the first
   assert.equal(await store.updateProgress(run.id, owner, 1, 'awaiting_input', { recoveryCount: 3 }, { actorId: owner, type: 'invalid' }).catch(() => null), null);
   assert.equal(await store.updateProgress(run.id, owner, 2, 'scanning', { recoveryCount: 2 }, { actorId: owner, type: 'wrong_state' }), null);
   assert.deepEqual((await store.listEvents(run.id, owner))?.map((event) => event.type), ['run_created', 'template_captured', 'recovery_used']);
+});
+
+test('answer recovery uses the durable store RPC and expected-version compare-and-set', async () => {
+  const client = fixtureClient();
+  const store = createAssistantStore(client);
+  const owner = '11111111-1111-4111-8111-111111111111';
+  let run = await store.create({ ownerId: owner, ownerRole: 'admin', action: 'resolve', ats: 'greenhouse', url: null, awlId: 'AWL-1' });
+  run = (await store.transition(run.id, owner, run.version, 'awaiting_input', 'scanning', { actorId: owner, type: 'scan_started' }))!;
+  run = (await store.transition(run.id, owner, run.version, 'scanning', 'resolving', { actorId: owner, type: 'resolution_started' }))!;
+  run = (await store.transition(run.id, owner, run.version, 'resolving', 'answering', { actorId: owner, type: 'answer_reserved', payload: { fingerprint: '0123456789abcdef', answer: 'saved answer' } }))!;
+  const reclaimed = await store.reclaimAnswer(run.id, owner, run.version, {
+    actorId: owner, type: 'answer_reclaimed', payload: { fingerprint: '0123456789abcdef', answer: 'saved answer' },
+  });
+  assert.equal(reclaimed?.state, 'answering');
+  assert.equal(reclaimed?.version, run.version + 1);
+  assert.equal(await store.reclaimAnswer(run.id, '22222222-2222-4222-8222-222222222222', reclaimed!.version, { actorId: owner, type: 'answer_reclaimed' }), null);
+});
+
+test('answer completion fences stale workers and appends authoritative events atomically', async () => {
+  const store = createAssistantStore(fixtureClient());
+  const owner = '11111111-1111-4111-8111-111111111111';
+  let run = await store.create({ ownerId: owner, ownerRole: 'admin', action: 'apply', ats: 'greenhouse', url: null, awlId: 'AWL-1' });
+  run = (await store.transition(run.id, owner, run.version, 'awaiting_input', 'scanning', { actorId: owner, type: 'scan_started' }))!;
+  run = (await store.transition(run.id, owner, run.version, 'scanning', 'resolving', { actorId: owner, type: 'resolution_started' }))!;
+  run = (await store.transition(run.id, owner, run.version, 'resolving', 'answering', { actorId: owner, type: 'answer_reserved' }))!;
+  const events = { actorId: owner, answerPayload: { fingerprint: '0123456789abcdef' }, resolutionPayload: { unresolvedRequiredFingerprints: [] }, transitionType: 'awaiting_submission_confirmation', transitionPayload: {} };
+  assert.equal(await store.completeAnswer(run.id, owner, run.version - 1, 'awaiting_confirmation', events), null);
+  const completed = await store.completeAnswer(run.id, owner, run.version, 'awaiting_confirmation', events);
+  assert.equal(completed?.state, 'awaiting_confirmation');
+  assert.deepEqual((await store.listEvents(run.id, owner))?.slice(-3).map((event) => event.type), ['answer_saved', 'resolution_ready', 'awaiting_submission_confirmation']);
 });
