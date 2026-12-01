@@ -18,6 +18,9 @@ import {
   submitOtpToPausedSession,
 } from '../../submitter/liveSubmit.js';
 import { submitAshbyApplication } from '../../submitter/ashbySubmit.js';
+import { submitLeverApplication } from '../../submitter/leverSubmit.js';
+import { dispatchSynchronousSubmission, synchronousFailureDisposition } from './synchronousSubmission.js';
+import { claimSynchronousSubmission } from '../../db/applicationRecovery.js';
 import { captureAndSaveEmailProof } from '../../submitter/proofCapture.js';
 import { emailProofPoller } from '../../submitter/emailProofPoller.js';
 import {
@@ -261,6 +264,14 @@ submissionsRouter.post('/:id/submit', async (req: Request, res: Response): Promi
 
   const appRow = await getApplication(appId, req.body?.jobUrl);
   if (appRow) {
+    if (appRow.submission_intent_at) {
+      res.status(409).json({
+        success: false,
+        status: appRow.status,
+        error: 'This application already has an unresolved submit attempt and cannot be retried automatically.',
+      });
+      return;
+    }
     const isAdmin = ['admin', 'dev'].includes((req as any).user?.role);
     if (
       !isAdmin &&
@@ -339,17 +350,25 @@ submissionsRouter.post('/:id/submit', async (req: Request, res: Response): Promi
 
   // Synchronous execution fallback (when ?sync=true)
   try {
-    const result =
-      appRow?.ats === 'ashby'
-        ? await submitAshbyApplication(appRow, {
-            headless: req.body?.headless !== undefined ? req.body.headless : true,
-          })
-        : await runLiveSubmit(appId, {
-            headless: req.body?.headless !== undefined ? req.body.headless : true,
-            timeoutMs: req.body?.timeoutMs ?? 30000,
-            confirmationTimeoutMs: req.body?.confirmationTimeoutMs,
-            jobUrl: req.body?.jobUrl,
-          });
+    if (!appRow?.id || !(await claimSynchronousSubmission(appRow.id))) {
+      res.status(409).json({ success: false, status: appRow?.status || 'UNKNOWN', error: 'Application is not available for a new submission attempt.' });
+      return;
+    }
+    const result = await dispatchSynchronousSubmission(
+      appRow,
+      appId,
+      {
+        headless: req.body?.headless !== undefined ? req.body.headless : true,
+        timeoutMs: req.body?.timeoutMs ?? 30000,
+        confirmationTimeoutMs: req.body?.confirmationTimeoutMs,
+        jobUrl: req.body?.jobUrl,
+      },
+      {
+        greenhouse: (applicationId, options) => runLiveSubmit(applicationId, options),
+        ashby: (application, options) => submitAshbyApplication(application, { headless: options.headless }),
+        lever: (application, options) => submitLeverApplication(application, { headless: options.headless }),
+      },
+    );
 
     if (result.status === 'APPLIED') {
       await updateStatus(appId, 'APPLIED', {
@@ -431,6 +450,14 @@ submissionsRouter.post('/:id/submit', async (req: Request, res: Response): Promi
         message: 'Submission queued.',
         summary: result.summary,
       });
+    } else if (result.submissionIntentAttempted || result.submitClicked) {
+      res.status(202).json({
+        success: false,
+        status: 'APPLYING',
+        applicationId: result.applicationId,
+        error: result.errorMessage || 'Submission may have reached the employer and is held for review.',
+        proofFailedUrl: result.proofFailedUrl,
+      });
     } else {
       const failReason = result.errorMessage || 'Submission failed.';
       await updateStatus(appId, 'RETRY', {
@@ -453,15 +480,13 @@ submissionsRouter.post('/:id/submit', async (req: Request, res: Response): Promi
   } catch (err: unknown) {
     const errMessage = err instanceof Error ? err.message : String(err);
     log.error(`[Submissions Router] ❌ Submit route error for ${appId}:`, err);
-    await updateStatus(appId, 'RETRY', {
-      error_message: errMessage || 'Unexpected submit route error',
-      job_url: req.body?.jobUrl,
-    }).catch(() => {});
-
-    res.status(500).json({
+    const current = await getApplication(appId, req.body?.jobUrl).catch(() => null);
+    const disposition = synchronousFailureDisposition(current?.status);
+    res.status(disposition.httpStatus).json({
       success: false,
-      status: 'RETRY',
-      error: 'Internal server error',
+      status: disposition.status,
+      applicationId: current?.id || appRow?.id || appId,
+      error: errMessage || 'Submission outcome is uncertain and is held for review.',
     });
   }
 });

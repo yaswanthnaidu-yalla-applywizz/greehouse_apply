@@ -39,12 +39,13 @@ export async function validateGreenhouseSubmission(
     }));
 
   const invalidFields = await page.evaluate(() => {
-    // 1. Auto-confirm demographic GDPR consent survey checkboxes if any are present and unchecked
-    const demoCbs = document.querySelectorAll<HTMLInputElement>(
-      'input[type="checkbox"][name*="gdpr_demographic"], input[type="checkbox"][id*="gdpr_demographic"], input[type="checkbox"][name*="demographic_data_consent"]'
+    // 1. Auto-confirm demographic & mandatory policy/consent checkboxes if any are present and unchecked
+    const consentCbs = document.querySelectorAll<HTMLInputElement>(
+      'input[type="checkbox"][name*="gdpr_demographic"], input[type="checkbox"][id*="gdpr_demographic"], input[type="checkbox"][name*="demographic_data_consent"], input[type="checkbox"][name*="consent" i], input[type="checkbox"][name*="policy" i], input[type="checkbox"][name*="privacy" i], input[type="checkbox"][name*="data" i], input[type="checkbox"][name*="sms" i], input[type="checkbox"][name*="text" i], input[type="checkbox"][required]'
     );
-    demoCbs.forEach((cb) => {
-      if (!cb.checked) {
+    consentCbs.forEach((cb) => {
+      const containerText = (cb.closest('.field, label, [class*="field"], [class*="container"]')?.textContent || '').toLowerCase();
+      if (!cb.checked && (/consent|policy|privacy|data|terms|confirm|text message|sms|agree/i.test(containerText) || cb.required)) {
         cb.checked = true;
         cb.dispatchEvent(new Event('input', { bubbles: true }));
         cb.dispatchEvent(new Event('change', { bubbles: true }));
@@ -66,12 +67,22 @@ export async function validateGreenhouseSubmission(
         }
       }
 
+      // React-Select comboboxes: if an option is already selected in the component, skip
+      const root = input.closest('.select, .field-wrapper, .field, .select-shell, [class*="select"]');
+      const hasValue = Boolean(
+        root?.querySelector('.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"], [data-selected="true"]')?.textContent?.trim()
+          || input.parentElement?.querySelector('.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"]')?.textContent?.trim()
+          || (root?.closest('.select, [class*="select"]')?.querySelector('.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"]')?.textContent?.trim())
+      );
+      if (hasValue) {
+        continue;
+      }
+
       const labelledBy = input.getAttribute('aria-labelledby')
         ?.split(/\s+/)
         .map((id) => document.getElementById(id)?.textContent?.trim())
         .filter(Boolean)
         .join(' ');
-      const root = input.closest('.select, .field-wrapper, .field');
       const rootLabel = root?.querySelector('label')?.textContent?.trim();
       const label = (input.id
         ? document.querySelector(`label[for="${CSS.escape(input.id)}"]`)?.textContent?.trim()

@@ -26,6 +26,7 @@ import {
   captureAndSaveEmailProof,
 } from './proofCapture.js';
 import { emailProofPoller } from './emailProofPoller.js';
+import { clickWithPersistedSubmissionIntent, recordSubmissionIntent } from '../db/applicationRecovery.js';
 import { findEmbeddedGreenhouseApplicationUrl } from '../scanner/playwrightScanner.js';
 import {
   activeSubmissions,
@@ -96,17 +97,30 @@ function applicationRequiresResume(application: ApplicationRow): boolean {
 
 async function isResumeStorageObjectAvailable(storagePath: string | null | undefined): Promise<boolean> {
   if (!storagePath) return false;
+  const localPath = path.resolve(process.cwd(), 'resumes', path.basename(storagePath));
+  const hasLocal = fs.existsSync(localPath) && fs.statSync(localPath).size > 100;
+
   if (!isSupabaseConfigured()) {
-    const localPath = path.resolve(process.cwd(), 'resumes', path.basename(storagePath));
-    return fs.existsSync(localPath) && fs.statSync(localPath).size > 100;
+    return hasLocal;
   }
 
   try {
-    const objectPath = path.basename(storagePath);
+    const rawName = path.basename(storagePath);
+    const objectPath = rawName.replace(/[^\x20-\x7E]/g, '').trim() || rawName;
     const { data, error } = await getDbClient().storage.from(RESUMES_BUCKET).download(objectPath);
-    if (error || !data) return false;
-    return (await data.arrayBuffer()).byteLength > 100;
+    if (!error && data && (await data.arrayBuffer()).byteLength > 100) {
+      return true;
+    }
+    // If remote missing in bucket but local file exists in resumes/, sync it to Supabase
+    if (hasLocal) {
+      log.info(`[Live Submit] 📄 Syncing local resume to Supabase storage bucket: ${objectPath}`);
+      const fileBuffer = await fs.promises.readFile(localPath);
+      const { error: upErr } = await getDbClient().storage.from(RESUMES_BUCKET).upload(objectPath, fileBuffer, { upsert: true });
+      if (!upErr) return true;
+    }
+    return false;
   } catch (err: any) {
+    if (hasLocal) return true;
     log.warn(`[Live Submit] ⚠️ Resume storage probe failed: ${err.message}`);
     return false;
   }
@@ -173,6 +187,7 @@ export interface LiveSubmitOptions extends FormFillerOptions {
   confirmationTimeoutMs?: number;
   /** Target job posting URL */
   jobUrl?: string;
+  recordSubmissionIntentFn?: (id: string) => Promise<string>;
 }
 
 export interface LiveSubmitResult {
@@ -192,6 +207,7 @@ export interface LiveSubmitResult {
   summary?: FormFillSummary;
   submitClickedAt?: string | null;
   submitClicked?: boolean;
+  submissionIntentAttempted?: boolean;
   verificationFailure?: VerificationFailureDetails;
   telemetry?: AshbySubmissionTelemetry;
 }
@@ -823,7 +839,9 @@ export async function submitOtpToPausedSession(
           proof_failed_captured_at: failedCapturedAt,
           job_url: application.job_url,
         });
-      } catch {}
+      } catch (statusErr: unknown) {
+        log.error(`[Live Submit] Failed to update application ${application.id} status to OTP_REQUIRED:`, statusErr instanceof Error ? statusErr.message : String(statusErr));
+      }
     }
 
     return {
@@ -865,7 +883,9 @@ export async function submitOtpToPausedSession(
           proof_failed_captured_at: errCapturedAt,
           job_url: application.job_url,
         });
-      } catch {}
+      } catch (statusErr: unknown) {
+        log.error(`[Live Submit] Failed to update application ${application.id} status to OTP_REQUIRED (secondary):`, statusErr instanceof Error ? statusErr.message : String(statusErr));
+      }
     }
 
     return {
@@ -1011,6 +1031,8 @@ export async function executeFormFill(
     .filter(
       (result) =>
         result.isRequired === true &&
+        !result.domCommitted &&
+        !result.success &&
         (!result.valuePopulated || result.source === 'unresolved')
     )
     .map((result) => result.label);
@@ -1338,7 +1360,7 @@ export async function handlePostSubmitResponse(params: {
   }
 
   if (application.id) {
-    await updateStatus(application.id, 'FAILED', {
+    await updateStatus(application.id, 'APPLYING', {
       error_message: errorMsg,
       error_details: errorDiagnostics,
       proof_failed_url: failedProof?.proofFailedUrl || failedProof?.url,
@@ -1352,6 +1374,7 @@ export async function handlePostSubmitResponse(params: {
       success: false,
       status: 'FAILED',
       applicationId,
+      submissionIntentAttempted: true,
       errorMessage: errorMsg,
       retryReason: isFormError && /Required field validation failed/i.test(errorMsg)
         ? 'UNRESOLVED_REQUIRED_FIELD'
@@ -1475,6 +1498,7 @@ export async function runLiveSubmit(
   let fillSummary: FormFillSummary | undefined;
   let keepSessionOpen = false;
   let screenshotCaptured = false;
+  let submissionIntentRecorded = false;
   let terminalStatus: 'APPLIED' | 'SKIPPED' | 'FILTERED_OUT' | 'OTP_REQUIRED' | 'EMAIL_PROOF_PENDING' | 'FAILED' | null = null;
 
   try {
@@ -1772,11 +1796,16 @@ export async function runLiveSubmit(
       if ((await btn.count()) > 0 && (await btn.isVisible())) {
         log.info(`[Live Submit] 🖱️ Clicking submit button (${sel})...`);
         await dismissCookieBannersIfPresent(page);
-        await btn.click({ timeout: 5000 }).catch(async () => {
-          log.warn(`[Live Submit] Standard click failed on ${sel}, retrying with force: true`);
-          await dismissCookieBannersIfPresent(page);
-          await btn.click({ force: true, timeout: 3000 });
-        });
+        if (!application.id) throw new Error('Cannot submit without a persisted application id for crash recovery.');
+        await clickWithPersistedSubmissionIntent(
+          () => (options.recordSubmissionIntentFn || recordSubmissionIntent)(application.id!),
+          async () => {
+            // A click timeout can happen after the ATS received the submit event.
+            // Do not issue a second final-submit click when its outcome is uncertain.
+            await btn.click({ timeout: 5000 });
+          },
+          () => { submissionIntentRecorded = true; }
+        );
         submitClicked = true;
         break;
       }
@@ -1849,7 +1878,7 @@ export async function runLiveSubmit(
     keepSessionOpen = postSubmit.keepSessionOpen;
     screenshotCaptured = postSubmit.screenshotCaptured;
     terminalStatus = (postSubmit.result.status as any) || 'FAILED';
-    return postSubmit.result;
+    return { ...postSubmit.result, submissionIntentAttempted: submissionIntentRecorded };
   } catch (err: any) {
     terminalStatus = 'FAILED';
     const isTimeout = /time.*out/i.test(err.message || '');
@@ -1896,20 +1925,23 @@ export async function runLiveSubmit(
 
     if (application.id) {
       try {
-        await updateStatus(application.id, 'FAILED', {
+        await updateStatus(application.id, submissionIntentRecorded ? 'APPLYING' : 'FAILED', {
           error_message: finalErrMsg,
           error_details: errorDiagnostics,
           proof_failed_url: failedProof?.proofFailedUrl || failedProof?.url,
           proof_failed_captured_at: failedProof?.proofFailedCapturedAt || failedProof?.capturedAt,
           job_url: application.job_url,
         });
-      } catch {}
+      } catch (statusErr: unknown) {
+        log.error(`[Live Submit] Failed to persist terminal FAILED status for application ${application.id}:`, statusErr instanceof Error ? statusErr.message : String(statusErr));
+      }
     }
 
     return {
       success: false,
       status: 'FAILED',
       applicationId,
+      submissionIntentAttempted: submissionIntentRecorded,
       errorMessage: finalErrMsg,
       summary: fillSummary,
       proofFailedUrl: failedProof?.proofFailedUrl || failedProof?.url,
@@ -1926,7 +1958,7 @@ export async function runLiveSubmit(
             const targetAppId = application.id || application.applywizz_id;
             if (targetAppId) {
               const preCloseDiag = await captureFailureDiagnostics(page).catch(() => null);
-              await updateStatus(targetAppId, 'FAILED', {
+              await updateStatus(targetAppId, submissionIntentRecorded ? 'APPLYING' : 'FAILED', {
                 error_details: preCloseDiag,
                 proof_failed_url: failed.proofFailedUrl || failed.url,
                 proof_failed_captured_at: failed.proofFailedCapturedAt || failed.capturedAt,

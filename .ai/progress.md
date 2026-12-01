@@ -1,3 +1,18 @@
+### Multi-ATS Greenhouse & Ashby Job Scraper (2026-11-25 COMPLETE)
+- [x] **Seed Ingestion & Consolidation:**
+  - Consolidated 7,121 Greenhouse and 2,799 Ashby company tokens from LastRoundAI CSV and local Excel directory into `scraper/greenhouse/greenhouse_companies.json` and `scraper/ashby/ashby_companies.json`.
+- [x] **Scraper Engines & Public API Integration:**
+  - Implemented high-concurrency scrapers querying official endpoints: `boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true` and `api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true`.
+  - Aggregated Greenhouse `offices[]` and Ashby `secondaryLocations[]` / `postalAddress` to avoid dropping remote or multi-office US roles.
+- [x] **Multi-Dimensional Filter Engine:**
+  - Implemented filtering in `scraper/shared/filterEngine.ts` covering title keywords (OR / match any), negative exclusion terms, tech stack keywords, country/region (expanded US state names & metro patterns), department, employment type, seniority derivation, and visa sponsorship flags.
+- [x] **Interactive Dashboard Scraper UI:**
+  - Created `dashboard/components/ScraperView.tsx` mounted in both `AdminDashboard.tsx` and `DevDashboard.tsx`.
+  - Added live progress bars, status polling, itemized results table, preset time window pills (12h, 24h, 48h, 7 Days, All Active), and instant CSV/JSON exports.
+- [x] **Full-Scale Verification:**
+  - Ran full sweeps across all 9,920 company boards: yielded 478 unique US tech jobs in the past 24 hours (444 Greenhouse, 34 Ashby) and 3,313 unique open US tech jobs across Ashby's active catalog.
+  - Verified with 12 unit tests across `tests/scraperFilterEngine.test.ts`, `tests/scraperSeeds.test.ts`, and `tests/scraperRoutes.test.ts`, plus clean typechecks.
+
 ### Tenant Rate Limiter, 75s Confirmation Timeout & Ashby CAPTCHA Backoff (2026-11-24 COMPLETE)
 - [x] **Tenant Rate Limiter & Abuse Backoff Engine:**
   - Implemented `TenantRateLimiter` class in `src/submitter/tenantRateLimiter.ts` extracting employer domain keys and enforcing 120s baseline inter-application spacing.

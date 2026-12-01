@@ -25,6 +25,9 @@ import { assertSupabaseReady } from './db/client.js';
 import { migrate } from './db/migrate.js';
 import { readAndDeduplicateUrls } from './scanner/csvDeduplicator.js';
 import { PlaywrightScanner } from './scanner/playwrightScanner.js';
+import { AshbyScanner } from './scanner/ashbyScanner.js';
+import { LeverScanner } from './scanner/leverScanner.js';
+import { groupScanUrlsByAts, scanUrlsByAts } from './scanner/atsScanRouting.js';
 import { exportScannedJobs } from './scanner/exportScannedJobs.js';
 import { segregateCandidatesByApplyWizzId, exportCandidateSegments } from './candidate/segregator.js';
 import { AnswerResolver, exportResolvedApplications, resolutionSourceKey } from './resolver/answerResolver.js';
@@ -351,7 +354,7 @@ export async function main(): Promise<void> {
 
       // Run Branch 1 (Form Scanning) for the targeted job URLs (or all URLs if no limit)
       if (!options.skipScan) {
-        log.info('\n🔍 [Step 3b/5] Branch 1: Checking Greenhouse Job Postings...');
+        log.info('\n🔍 [Step 3b/5] Branch 1: Scanning Job Postings...');
 
         const scannedJobsPath = path.resolve(process.cwd(), options.outputDir, 'scanned_jobs.json');
         let existingTemplates: any[] = [];
@@ -373,12 +376,25 @@ export async function main(): Promise<void> {
         if (urlsToScan.length === 0) {
           log.info(`✅ All ${candidateJobUrls.length} targeted job template(s) already cached. Skipping live scanning.`);
         } else {
-          log.info(`🚀 Scanning ${urlsToScan.length} new Greenhouse job posting(s) (${candidateJobUrls.length - urlsToScan.length} already cached)...`);
-          const scanner = new PlaywrightScanner({
-            workerPoolSize: Math.min(config.WORKER_POOL_SIZE, urlsToScan.length),
-            timeoutMs: config.PLAYWRIGHT_TIMEOUT,
+          const scanGroups = groupScanUrlsByAts(urlsToScan);
+          if (scanGroups.unsupportedLever.length > 0) {
+            log.warn(`[Scanner] Skipping ${scanGroups.unsupportedLever.length} unsupported Lever URL(s); only standard jobs.lever.co board URLs are routed to LeverScanner.`);
+          }
+          log.info(`🚀 Scanning ${urlsToScan.length} new job posting(s) (${candidateJobUrls.length - urlsToScan.length} already cached)...`);
+          const { templates: newlyScanned } = await scanUrlsByAts(urlsToScan, {
+            greenhouse: new PlaywrightScanner({
+              workerPoolSize: Math.min(config.WORKER_POOL_SIZE, urlsToScan.length),
+              timeoutMs: config.PLAYWRIGHT_TIMEOUT,
+            }),
+            ashby: new AshbyScanner({
+              workerPoolSize: Math.min(config.WORKER_POOL_SIZE, urlsToScan.length),
+              timeoutMs: config.PLAYWRIGHT_TIMEOUT,
+            }),
+            lever: new LeverScanner({
+              workerPoolSize: Math.min(config.WORKER_POOL_SIZE, urlsToScan.length),
+              timeoutMs: config.PLAYWRIGHT_TIMEOUT,
+            }),
           });
-          const newlyScanned = await scanner.scanUniqueUrls(urlsToScan);
 
           const mergedMap = new Map<string, any>();
           for (const t of existingTemplates) mergedMap.set(t.jobUrl, t);
@@ -386,7 +402,11 @@ export async function main(): Promise<void> {
 
           const allScanned = Array.from(mergedMap.values());
           await exportScannedJobs(allScanned, options.outputDir);
-          log.info(`✅ Form scanning completed. ${allScanned.length} job template(s) available.`);
+          const atsCounts = allScanned.reduce((counts, template) => {
+            counts[template.ats] = (counts[template.ats] || 0) + 1;
+            return counts;
+          }, {} as Record<string, number>);
+          log.info(`✅ Form scanning completed. ${allScanned.length} job template(s) available. Greenhouse: ${atsCounts.greenhouse || 0}, Ashby: ${atsCounts.ashby || 0}, Lever: ${atsCounts.lever || 0}.`);
         }
 
       }

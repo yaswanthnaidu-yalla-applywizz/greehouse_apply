@@ -333,11 +333,20 @@ The codebase was decomposed from earlier monolithic files into cohesive submodul
 | `proof_captured_at` | TIMESTAMPTZ | |
 | `dry_run_screenshot_url` | TEXT | |
 | `submitted_at` | TIMESTAMPTZ | |
+| `submission_intent_at` | TIMESTAMPTZ | Final ATS submit action may have reached the employer; kept separate from confirmed `submitted_at` (Migration **050**) |
 | `retry_count` | INTEGER | Bounded retries; max 3 before `FAILED` |
 | `scheduled_not_before` | TIMESTAMPTZ | Ashby rate-limit timestamp (Migration **036/037**) |
 | `error_message` | TEXT | |
 | `error_details` | JSONB | Structured failure diagnostics (Migration **027**) |
 | UNIQUE | | `task_id` (when present); generated legacy key when `task_id` IS NULL |
+
+### Assistant submission recovery (Migrations 051/052; not verified as applied)
+| Table | Recovery fields | Contract |
+|---|---|---|
+| `assistant_runs` | `state`, `recovery_count`, `version` | Recovery attempts are capped at two and updates use version checks. |
+| `assistant_submission_recovery_claims` | `claim_token`, `lease_until`, `phase` | One active recovery lease per run. Expired workers are fenced by token; `phase='dispatch'` is persisted before a retry call and survives restart, so later workers may inspect but never repeat that dispatch. A lease check cannot fence an already-started browser operation at the click boundary, so no production submit adapter may be enabled until click-boundary cancellation/fencing is solved. |
+
+Wizard live submission remains disabled until the submission-intent persistence guarantees and required migrations are verified.
 
 
 ### `gh_ai_answer_reviews` (Migration 048)
@@ -442,6 +451,7 @@ The codebase was decomposed from earlier monolithic files into cohesive submodul
 - `036` ats_and_ashby_schedule
 - `037` ashby_rate_limit_rpc
 - `048` ai_answer_reviews (two-level review schema, review events, idempotency keys)
+- `050` submission_intent_marker (nullable, no historical backfill)
 - `latest` combined
 
 ## Dashboard roles (email map — no DB)

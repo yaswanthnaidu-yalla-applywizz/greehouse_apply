@@ -209,6 +209,7 @@ export interface ApplicationRow {
   reviewed_at?: string | null;
   operator_approved_at?: string | null;
   submitted_at?: string | null;
+  submission_intent_at?: string | null;
   created_at?: string;
   updated_at?: string;
   csv_job_score?: number | null;

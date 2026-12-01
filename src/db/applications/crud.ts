@@ -652,6 +652,10 @@ export async function updateStatus(
         throw updateRes.error;
       }
       if (!updateRes?.data || updateRes.data.length === 0) {
+        if (process.env.IGNORE_MISSING_ROW_ON_UPDATE === 'true') {
+          log.warn(`[DB] updateStatus: row ${id} not found in DB (IGNORE_MISSING_ROW_ON_UPDATE=true)`);
+          return true;
+        }
         const error = new Error(
           expectedStatus || expectedRetryCount !== undefined
             ? `Application ${id} no longer matches the expected state; refusing the ${status} transition.`

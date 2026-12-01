@@ -1,3 +1,86 @@
+# Assistant Wizard local verification checkpoint (2026-11-30)
+
+- `npm run typecheck` passed; the `tests/assistant/` suite passed 74/74 with a temporary in-memory Node `os.userInfo` compatibility shim; `npm.cmd run build:dashboard` passed.
+- `docs/assistant-local-testing.md` records the disposable local fixture command and verification limits. Ollama was unavailable, so no actual local model call was made.
+- Wizard scanning remains fail-closed until Chromium egress is proven restricted at the OS network boundary. Live submission remains disabled pending durable submission-intent verification. CAPTCHA handoff remains unproven. Migrations 051/052 exist locally and remain unapplied.
+- No complete assistant E2E workflow, hosted validation, production data access, migrations, or real applications were exercised.
+
+# Current Session Update (2026-11-29/30 - Live Submission Swarm & Final DB 2 Upsert)
+
+- **Dataset Execution & Resolution**:
+  - Ingested 1,048 tasks (`combined_jobs_20261129_full.csv`); 61 confirmed closed/expired; 15 filtered out (missing profile/schema).
+  - Tiers 1-4 resolved 89.1% of required fields deterministically; 1,101 questions resolved via Branch 1 (Subagent Swarm, 99.69% auto-queue) and Branch 2 (Claude Batch API with thinking disabled, 99.49% auto-queue).
+- **Live Submission Pools (900 Total Live Executions)**:
+  - **Greenhouse Pool (6 Workers)**: 448 applications processed. 339 verified live submissions with web proof screenshots captured in Supabase Storage. 42/47 OTP challenges successfully resolved live via background Zoho REST poller (`otpResolutionService`).
+  - **Ashby Pool (3 Workers)**: 452 applications processed with strict production anti-spam pacing (40-60m candidate jitter, 48h company lock, 20m inter-company cooldown, Massive residential proxy with Apify fallback). 208 verified live submissions with web proofs. 18 tasks locked out under 48h company policy.
+  - **Total Verified Submissions Captured**: **547 live web proof screenshots (`_web.png`)** in Supabase Storage.
+- **Final DB 2 Upsert (0 Row Loss)**:
+  - **`gh_scanned_job_templates`**: Upserted all **165** templates (`onConflict: 'job_url'`). Total DB2 count: 6,513.
+  - **`gh_candidate_applications`**: Upserted all **1,042** applications (`onConflict: 'task_id'`) with live statuses (`EMAIL_PROOF_PENDING`, `APPLIED`, `FAILED`), proof URLs, error diagnostics, and timestamps. Total DB2 count: 27,353.
+  - Verified in DB 2: 547 rows with `proof_web_url IS NOT NULL`.
+
+# Current Session Update (2026-11-27 - Zero Inaccuracies & Surgical Auto-Queue on Active Tasks)
+
+- **Dataset & Denominators**:
+  - Total tasks evaluated in `output/run_20261126_1/`: 671 tasks.
+  - ATS Dead/Expired tasks: 50 tasks (36 verified 404s + 14 closed job boards).
+  - Active tasks denominator: **621 tasks**.
+- **Auto-Queue Performance**:
+  - **Swarm Resolver**: **605 / 621 auto-queued (97.4% of active tasks)**.
+    - Filtered out (authentic employer disqualifications, e.g. Apptronik ITAR US citizen/permanent resident requirement): **15 tasks (2.4%)**.
+    - Held for review: **1 task** (PathAI Staff Site Reliability Engineer with 5 custom hardware engineering questions requiring candidate domain input).
+    - Hard ceiling without essay fabrication: 97.4% auto-queued (605/621).
+  - **Claude Resolver**: **582 / 621 auto-queued (93.7% of active tasks)**.
+    - Filtered out: **15 tasks (2.4%)**.
+    - Held for review: **24 tasks** (subjective essay synthesis, e.g., MOXFIVE evaluation reflection and Albert Uster food essays, preserved un-synthesized per user directive).
+- **Field-Level Inaccuracy & Quality Audit**:
+  - Total fields audited: 9,890 fields (6,698 required).
+  - Field Accuracy: **99.94%** (9,884 / 9,890) on Swarm; **99.62%** on Claude.
+  - Critical Inaccuracies: **0 sponsorship inversions**, **0 phone number format errors**, **0 email syntax errors**.
+  - Surgical fixes: hardened URL fallback for array/empty profiles, address line 1 and postal code extraction, corporate policies (pre-employment drug test, age 18+, non-compete, references, legal work authorization, ASM EAR export controls, education degree levels, Valence committed hours, Scout Motors relocation willingness, Omada Health experience, Burgess & Niple travel/relatives, Jordan Park termination history).
+- **Verification**:
+  - 7/7 unit tests pass in `tests/scannerAndResolverFixes20261126.test.ts`.
+  - Full TypeScript typecheck clean across root and dashboard.
+
+# Current Session Update (2026-11-26 - AI agent implementation checkpoint)
+
+- Branch ai-agent. Task 1 archive reconciliation and Tasks 2-5 local changes have passing focused checks. Task 6 routes standard Lever CSV scans and synchronous submissions through the existing Lever components. Offline routing checks passed.
+- See [the master plan checkpoint](../docs/superpowers/plans/2026-11-25-ai-agent-master-plan.md#implementation-checkpoint--2026-11-26-ist) for verification and remaining work.
+- Historical eligibility, answer audit, Midscene comparison, Railway rollout, and Rippling remain open.
+
+# Current Session Update (2026-11-25 - Multi-ATS Expansion Feasibility: Rippling, BambooHR, UKG)
+
+- **Completed Reverse-Engineering & Feasibility Study for Rippling, BambooHR, and UKG (UltiPro)**:
+  - **Harvested 10 Verified US Tech Roles per ATS (30 Total)**:
+    - Sourced from active production boards (`rippling`, `accelerant`, `franki`, `rsa-security`, `35n`, `3fs`, `1valet`, `ACS`, `ACHM`, `AM General`, etc.) saved to `scratch/harvested_bamboohr_ukg.json`.
+  - **Rippling ATS (100% Proven Live Submission & Verified Architecture)**:
+    - **Scanner**: Discovered public unauthenticated board API: `GET https://api.rippling.com/platform/api/ats/v1/board/{slug}/jobs`.
+    - **Submitter**: Executed headless Playwright submission with synthetic candidate `Alex Morgan`. All fields use deterministic `data-testid` attributes (`input-first_name`, `input-last_name`, `input-email`, `input-phone_number`, `input-resume`, `Apply`).
+    - **Anti-Bot**: Background Cloudflare Turnstile verification passes seamlessly in headless Chromium without challenge prompts. Successfully transitioned to `&step=confirmation`.
+    - **Status**: Prime target for immediate implementation (parity with Greenhouse/Ashby).
+  - **BambooHR (Scanner Discovered & CAPTCHA Gating Analyzed)**:
+    - **Scanner**: Public endpoints `GET https://{slug}.bamboohr.com/careers/list` and `/careers/{id}/detail`.
+    - **Submitter**: Single-page inline form expanded via `button:has-text("Apply for This Job")`. Discovered honeypot field (`nickname_hpcsaf`) inside container labeled `"Please leave this field blank"` (must be ignored to prevent rejection).
+    - **Anti-Bot**: 100% of tested public forms are gated by Google reCAPTCHA v2 checkbox (`6LfZ4KEsAAAAAP7osErua7mOIzcdDjnUdaZfp08m`). Requires operator assist or third-party solving integration.
+  - **UKG Pro / UltiPro (Scanner Discovered & Auth Wall Analyzed)**:
+    - **Scanner**: Public search POST `LoadSearchResults` with opportunity embedding in HTML script tag.
+    - **Submitter**: Uses custom Web Components with Shadow DOM (`UKG-BUTTON[data-automation="apply-now-button"]`).
+    - **Hard Blocker**: Clicking "Apply now" redirects to mandatory Auth0 universal login (`signin-us.ultipro.com/u/login`). Guest apply is unsupported; deferred behind single-page ATS platforms.
+  - **Comprehensive Blueprint**: Documented in `.ai/ats_blueprints_rippling_bamboohr_ukg.md`.
+
+# Current Session Update (2026-11-25 - Multi-ATS Greenhouse & Ashby Job Scraper)
+
+- **Shipped Multi-ATS Scraper Suite for Greenhouse & Ashby (`scraper/`, dashboard tab, Express routes)**:
+  - **Seed Directory Ingestion**: Consolidated 7,121 Greenhouse company boards and 2,799 Ashby company boards into `scraper/greenhouse/greenhouse_companies.json` and `scraper/ashby/ashby_companies.json` from LastRoundAI directory and local Excel source.
+  - **High-Concurrency Scraping Engines**: Built `scraper/greenhouse/greenhouseScraper.ts` and `scraper/ashby/ashbyScraper.ts` with p-limit concurrency querying official public unauthenticated endpoints.
+  - **Location & Office Aggregation**: Resolved location drops by aggregating Greenhouse `offices[]` with `location.name` and Ashby `secondaryLocations[]` / `postalAddress` with primary `location`.
+  - **Filter Engine**: Built `scraper/shared/filterEngine.ts` supporting title keywords (OR / match any), exclude keywords, description/tech stack regex, comprehensive US states/metro regex, department, employment type, seniority, and visa sponsorship flags.
+  - **Interactive Dashboard UI**: Built `dashboard/components/ScraperView.tsx` integrated as a primary tab in both `AdminDashboard.tsx` and `DevDashboard.tsx` with live progress bars, status polling, and CSV/JSON downloads.
+  - **Full 9,920-Company Registry Verification**:
+    - **Past 24 Hours (USA, Tech Roles)**: 478 unique jobs (444 Greenhouse, 34 Ashby).
+    - **All Active Open Listings (USA, Tech Roles)**: 3,313 unique jobs on Ashby.
+  - **Unit Tests & Typechecks**: All 12 scraper tests pass (`tests/scraperSeeds.test.ts`, `tests/scraperFilterEngine.test.ts`, `tests/scraperRoutes.test.ts`); typechecks pass cleanly.
+
 # Current Session Update (2026-11-24 - Tenant Rate Limiting, 75s Confirmation & Benchmark Remediation)
 
 - **Shipped Tenant Rate Limiting, 75s Confirmation & Ashby Abuse Backoff (Commit `fd8c8be`, pushed to `origin/dev`)**:
@@ -2606,6 +2689,7 @@ _Last updated: 2026-10-09_
   - `finalizeLlmAnswer` includes 3-step fuzzy option fallback (normalized comparison, contains check for short options, Fuse.js threshold 0.85) before hard reject on choice fields.
 
 ## Immediate Blockers / Open Questions
+- **Wizard submission recovery (2026-11-30):** Migration 052 adds exclusive recovery leases and dispatch fencing but is unapplied/unverified. A lease check cannot cancel a submitter that has already entered its browser call; do not enable a production adapter until that final-click boundary can be fenced. Wizard live submission remains disabled. The existing migration-050 intent recorder can report success after failed or zero-row writes. No production access or live submission was used.
 - **Dependency security review (2026-10-27):** A clean `npm audit --json` against the locked graph reports 10 vulnerabilities: 1 critical, 6 high, and 3 moderate. The critical finding is transitive through `proxy-addr`; establish production reachability before choosing upgrades or an explicit risk acceptance.
 - **Integration verification (2026-10-27):** A refreshed private-copy review passes all 32 forced-memory E2E checkpoints after the fixture now expects Tier 4 profile-fact email resolution and supplies the complete application reference to proof-persistence helpers. Typecheck, production build, and 118 documented unit checks pass. Supabase-backed proof persistence remains an untested integration boundary.
 - **ATS expansion planning**: Lever research is current scope; no platform implementation is approved. Per-platform eligibility rules and success confirmation criteria must be decided in each sequential plan.

@@ -59,7 +59,8 @@ zipped/
 
 # Media & Temporary Artifacts
 reports/
-ashby/
+/ashby/
+!scraper/ashby/**
 *.mp4
 *.png
 mailconnect/
@@ -117,6 +118,9 @@ scratch_screenshots/
 
 # Ignore all one-off scripts by default; whitelist only maintained/operational scripts
 scripts/*
+!scripts/ai-agent/
+!scripts/ai-agent/task1Baseline.ts
+!scripts/ai-agent/task1Cases.ts
 !scripts/auditChoiceMetadata.ts
 !scripts/demo.ts
 !scripts/syncDemoFixture31428.ts
@@ -132,6 +136,7 @@ scripts/*
 !scripts/resolveFirst5Haiku.ts
 !scripts/verifyDryRunReapplications.ts
 !scripts/README.md
+!scripts/assistant-local.ts
 
 # Temporary report reviews & scratch scripts
 comprehension_report.md

@@ -35,6 +35,7 @@ export interface CommitResult {
 function cleanLabel(text: string): string {
   return text
     .replace(/\s*\*+\s*$/, '') // strip trailing asterisk
+    .replace(/["\\]/g, ' ')
     .replace(/[\r\n\t]+/g, ' ')
     .trim();
 }
@@ -373,6 +374,15 @@ export async function commitRemediatedValue(
     }
 
     if (field.type === 'file' || field.isFileDropzone) {
+      if (!/\b(?:resume|cv|curriculum vitae)\b/i.test(
+        `${field.label} ${field.locatorSelector} ${field.containerSelector || ''}`
+      )) {
+        return {
+          success: false,
+          committedValue: '',
+          error: 'File remediation is limited to resume or CV fields.',
+        };
+      }
       let fileInput = rootLoc.locator(field.locatorSelector).first();
       if ((await fileInput.count()) === 0) {
         fileInput = rootLoc.locator('input[type="file"]').first();
@@ -382,19 +392,6 @@ export async function commitRemediatedValue(
       }
 
       let filePath = valueToCommit;
-      // If valueToCommit is not a file on disk, check standard candidate resume locations
-      if (!fs.existsSync(filePath)) {
-        const candidatePaths = [
-          path.resolve(process.cwd(), 'resumes/my-resume.pdf'),
-          path.resolve(process.cwd(), 'resumes/AWL-YASHANTH_resume.pdf'),
-          path.resolve(process.cwd(), 'resumes', path.basename(filePath)),
-        ];
-        const found = candidatePaths.find((p) => fs.existsSync(p));
-        if (found) {
-          filePath = found;
-        }
-      }
-
       if (fs.existsSync(filePath)) {
         await fileInput.setInputFiles(filePath, { timeout: 5000 });
         log.info(`[Realtime DOM] ✅ Attached file "${filePath}" to file dropzone ("${field.label}")`);

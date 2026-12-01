@@ -13,6 +13,11 @@ import { countApplicationsByStatus } from "./statsQueries.js";
 import { memoryApplications } from "./memoryStore.js";
 import type { ApplicationRow, ApplicationStatus } from "./types.js";
 import { isSandboxTestMode } from "../../config/sandboxTestMode.js";
+import {
+  recoveryStatus,
+  updateRecoveryStatus,
+  type RecoveryApplicationRow,
+} from '../applicationRecovery.js';
 
 const log = createLogger("ApplicationsQueue");
 
@@ -24,6 +29,7 @@ export async function retryFailedApplication(
   if (isSandboxTestMode()) {
     throw new Error('Application queueing is disabled in sandbox test mode.');
   }
+  if (application.submission_intent_at) return false;
 
   const nextRetryCount = 0;
   const payload = {
@@ -46,7 +52,7 @@ export async function retryFailedApplication(
           .eq('applywizz_id', application.applywizz_id)
           .eq('job_url', application.job_url);
       }
-      const result = await query.eq('status', 'RETRY').select('id');
+      const result = await query.eq('status', 'RETRY').is('submission_intent_at', null).select('id');
       updated = !result.error && Array.isArray(result.data) && result.data.length > 0;
       if (result.error) {
         log.warn(`[DB] Operator retry failed for ${application.id || application.applywizz_id}: ${result.error.message}`);
@@ -71,6 +77,7 @@ export async function requeueApplicationForRetry(
 ): Promise<{ requeued: boolean; retryCount: number }> {
   const app = await getApplication(applicationId, jobUrl);
   if (!app) return { requeued: false, retryCount: 0 };
+  if (app.submission_intent_at) return { requeued: false, retryCount: Number(app.retry_count ?? 0) };
   const storedRetryCount = Number(app.retry_count ?? 0);
   const currentRetryCount =
     Number.isInteger(storedRetryCount) && storedRetryCount >= 0 && storedRetryCount <= MAX_SUBMISSION_RETRIES
@@ -107,6 +114,7 @@ export async function requeueApplicationForRetry(
       const result = await query
         .in('status', ['FAILED', 'APPLYING', 'RETRY'])
         .eq('retry_count', storedRetryCount)
+        .is('submission_intent_at', null)
         .select('id');
       updated = !result.error && Array.isArray(result.data) && result.data.length > 0;
       if (result.error) log.warn(`[DB] Retry requeue failed for ${applicationId}: ${result.error.message}`);
@@ -135,19 +143,15 @@ export async function requeueApplicationForRetry(
 export async function recoverStaleApplyingApplications(
   staleAfterMs = 15 * 60 * 1000
 ): Promise<number> {
-  const cutoff = new Date(Date.now() - staleAfterMs).toISOString();
+  const cutoffDate = new Date(Date.now() - staleAfterMs);
+  const cutoff = cutoffDate.toISOString();
   if (!isSupabaseConfigured()) return 0;
 
   const { data, error } = await getDbClient()
     .from('gh_candidate_applications')
-    .update({
-      status: 'QUEUED',
-      error_message: null,
-      updated_at: new Date().toISOString(),
-    })
+    .select('id, status, updated_at, submitted_at, submission_intent_at, proof_web_url')
     .eq('status', 'APPLYING')
-    .lt('updated_at', cutoff)
-    .select('id');
+    .lt('updated_at', cutoff);
   if (error) {
     log.error(
       `[Queue] Failed to recover stale APPLYING applications: ${error.message}. ` +
@@ -155,9 +159,36 @@ export async function recoverStaleApplyingApplications(
     );
     return 0;
   }
-  const recovered = data?.length || 0;
-  if (recovered > 0) {
-    log.warn(`[Queue] Recovered ${recovered} stale APPLYING application(s) to RETRY.`);
+
+  let queued = 0;
+  let proofPending = 0;
+  let held = 0;
+  let raced = 0;
+  let errors = 0;
+  for (const row of (data || []) as RecoveryApplicationRow[]) {
+    const status = recoveryStatus(row);
+    if (!status) {
+      held += 1;
+      continue;
+    }
+    try {
+      if (await updateRecoveryStatus(row, status, cutoffDate)) {
+        if (status === 'QUEUED') queued += 1;
+        else proofPending += 1;
+      } else {
+        raced += 1;
+      }
+    } catch (updateError) {
+      errors += 1;
+      const message = updateError instanceof Error ? updateError.message : String(updateError);
+      log.warn(`[Queue] Could not safely recover stale application ${row.id}: ${message}`);
+    }
+  }
+  const recovered = queued + proofPending;
+  if ((data || []).length > 0) {
+    log.warn(
+      `[Queue] Stale recovery: queued=${queued}, proof_pending=${proofPending}, held=${held}, raced=${raced}, errors=${errors}.`
+    );
   }
   return recovered;
 }
@@ -200,6 +231,9 @@ export async function enqueueApplication(
   const app = await getApplication(applicationIdOrApplywizzId, options.jobUrl);
   if (!app) {
     throw new Error(`Application '${applicationIdOrApplywizzId}' not found to queue.`);
+  }
+  if (app.submission_intent_at) {
+    throw new Error('Application has an unresolved submit intent and cannot be queued again.');
   }
 
   // Submission question limit check removed
@@ -275,16 +309,15 @@ export async function enqueueApplication(
       } else {
         query = query.eq('applywizz_id', app.applywizz_id).eq('job_url', app.job_url);
       }
+      query = query.eq('status', previousStatus).is('submission_intent_at', null);
+      if (app.updated_at) query = query.eq('updated_at', app.updated_at);
       if (options.expectedStatus) query = query.eq('status', options.expectedStatus);
       if (options.expectedRetryCount !== undefined) query = query.eq('retry_count', options.expectedRetryCount);
       const queueRes = await query.select('id');
       if (queueRes.error) {
         throw new Error(`enqueueApplication Supabase error: ${queueRes.error.message}`);
       }
-      if (
-        (options.expectedStatus || options.expectedRetryCount !== undefined) &&
-        (!queueRes.data || queueRes.data.length === 0)
-      ) {
+      if (!queueRes.data || queueRes.data.length === 0) {
         throw new Error(
           `Application '${applicationIdOrApplywizzId}' changed status before expected queue transition.`
         );
