@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Locator, Page } from 'playwright';
+import type { ElementHandle, Locator, Page } from 'playwright';
 import {
   ADAPTER_CONTRACT_VERSION,
   type CommitFieldResult,
@@ -7,6 +7,7 @@ import {
   type InMemoryFileUpload,
   type NativeControlSnapshot,
   type PageControlObservation,
+  type PageAdapterOptions,
   type ResolvedControlValue,
 } from './contracts.js';
 
@@ -21,7 +22,7 @@ type ControlState = Readonly<{ documentTimeOrigin: number; control: NativeContro
 type BrowserReadResult =
   | Readonly<{ ok: true; documentTimeOrigin: number; control: NativeControlSnapshot }>
   | Readonly<{ ok: false; reason: string }>;
-type StoredObservation = Readonly<{ observation: PageControlObservation; controlJson: string }>;
+type StoredObservation = Readonly<{ observation: PageControlObservation; controlJson: string; handle: ElementHandle }>;
 
 export class StaleObservationError extends Error {
   constructor() {
@@ -44,11 +45,29 @@ export class InvalidCommitValueError extends Error {
   }
 }
 
-export function createGreenhousePageAdapter(page: Page) {
+export function createGreenhousePageAdapter(page: Page, options: PageAdapterOptions = {}) {
+  const maxUploadBytes = options.maxUploadBytes ?? 20 * 1024 * 1024;
+  if (!Number.isSafeInteger(maxUploadBytes) || maxUploadBytes < 0) {
+    throw new RangeError('maxUploadBytes must be a non-negative safe integer.');
+  }
   const locators = new WeakMap<PageControlTarget, Locator>();
   const observations = new WeakMap<PageControlTarget, StoredObservation>();
   const references = new Set<string>();
   let revision = 0;
+
+  async function observeHandle(target: PageControlTarget, handle: ElementHandle): Promise<PageControlObservation> {
+    const state = await readControlState(handle);
+    const observation: PageControlObservation = Object.freeze({
+      contractVersion: ADAPTER_CONTRACT_VERSION,
+      referenceId: target.referenceId,
+      revision: ++revision,
+      documentTimeOrigin: state.documentTimeOrigin,
+      constraintsHash: hashConstraints(state.control),
+      control: freezeControl(state.control),
+    });
+    observations.set(target, { observation, controlJson: JSON.stringify(observation.control), handle });
+    return observation;
+  }
 
   async function bindControl(input: { referenceId: string; locator: Locator }): Promise<PageControlTarget> {
     const referenceId = input.referenceId.trim();
@@ -71,17 +90,16 @@ export function createGreenhousePageAdapter(page: Page) {
 
   async function observe(target: PageControlTarget): Promise<PageControlObservation> {
     const locator = getLocator(target);
-    const state = await readControlState(locator);
-    const observation: PageControlObservation = Object.freeze({
-      contractVersion: ADAPTER_CONTRACT_VERSION,
-      referenceId: target.referenceId,
-      revision: ++revision,
-      documentTimeOrigin: state.documentTimeOrigin,
-      constraintsHash: hashConstraints(state.control),
-      control: freezeControl(state.control),
-    });
-    observations.set(target, { observation, controlJson: JSON.stringify(observation.control) });
-    return observation;
+    const handle = await locator.elementHandle();
+    if (!handle) throw new StaleObservationError();
+    const previous = observations.get(target);
+    if (previous && previous.handle !== handle) await previous.handle.dispose();
+    try {
+      return await observeHandle(target, handle);
+    } catch (error) {
+      await handle.dispose();
+      throw error;
+    }
   }
 
   async function commitField(input: {
@@ -89,7 +107,6 @@ export function createGreenhousePageAdapter(page: Page) {
     observation: PageControlObservation;
     value: ResolvedControlValue;
   }): Promise<CommitFieldResult> {
-    const locator = getLocator(input.target);
     const previous = observations.get(input.target);
     const supplied = input.observation;
     if (
@@ -102,21 +119,30 @@ export function createGreenhousePageAdapter(page: Page) {
       throw new StaleObservationError();
     }
 
-    const current = await readControlState(locator);
-    if (
-      current.documentTimeOrigin !== supplied.documentTimeOrigin ||
-      JSON.stringify(current.control) !== previous.controlJson ||
-      hashConstraints(current.control) !== supplied.constraintsHash
-    ) {
-      throw new StaleObservationError();
-    }
-    if (current.control.disabled || current.control.readOnly) {
-      throw new UnsupportedControlError('Disabled or read-only controls cannot be committed.');
-    }
+    const handle = previous.handle;
+    let expected: ExpectedReadback;
+    try {
+      const current = await readControlState(handle);
+      if (
+        current.documentTimeOrigin !== supplied.documentTimeOrigin ||
+        JSON.stringify(current.control) !== previous.controlJson ||
+        hashConstraints(current.control) !== supplied.constraintsHash
+      ) {
+        throw new StaleObservationError();
+      }
+      if (current.control.disabled || current.control.readOnly) {
+        throw new UnsupportedControlError('Disabled or read-only controls cannot be committed.');
+      }
 
-    const expected = await applyValue(locator, current.control, input.value);
-    const fresh = await observe(input.target);
-    return { committed: readbackMatches(fresh.control, expected), observation: fresh };
+      expected = await applyValue(handle, current.control, input.value, maxUploadBytes);
+      const fresh = await observeHandle(input.target, handle);
+      const constraintsUnchanged = current.control.kind !== 'file' || hashConstraints(fresh.control) === supplied.constraintsHash;
+      return { committed: constraintsUnchanged && readbackMatches(fresh.control, expected), observation: fresh };
+    } catch (error) {
+      if (error instanceof StaleObservationError || error instanceof UnsupportedControlError || error instanceof InvalidCommitValueError) throw error;
+      if (!(await handle.evaluate((element) => element.isConnected).catch(() => false))) throw new StaleObservationError();
+      throw error;
+    }
   }
 
   function getLocator(target: PageControlTarget): Locator {
@@ -128,10 +154,11 @@ export function createGreenhousePageAdapter(page: Page) {
   return Object.freeze({ contractVersion: ADAPTER_CONTRACT_VERSION, bindControl, observe, commitField });
 }
 
-async function readControlState(locator: Locator): Promise<ControlState> {
-  if ((await locator.count()) !== 1 || !(await locator.isVisible())) throw new StaleObservationError();
+async function readControlState(locator: ElementHandle): Promise<ControlState> {
+  if (!(await locator.isVisible())) throw new StaleObservationError();
 
-  const result = await locator.evaluate((element): BrowserReadResult => {
+  const result = await locator.evaluate((node): BrowserReadResult => {
+    const element = node as Element;
     const documentTimeOrigin = element.ownerDocument.defaultView?.performance.timeOrigin;
     if (documentTimeOrigin === undefined) return { ok: false, reason: 'The control has no active document.' };
 
@@ -236,7 +263,7 @@ async function readControlState(locator: Locator): Promise<ControlState> {
   return result;
 }
 
-async function applyValue(locator: Locator, control: NativeControlSnapshot, value: ResolvedControlValue): Promise<ExpectedReadback> {
+async function applyValue(locator: ElementHandle, control: NativeControlSnapshot, value: ResolvedControlValue, maxUploadBytes: number): Promise<ExpectedReadback> {
   if (control.kind === 'text' || control.kind === 'textarea') {
     if (typeof value !== 'string') throw new InvalidCommitValueError();
     await locator.fill(value);
@@ -264,10 +291,24 @@ async function applyValue(locator: Locator, control: NativeControlSnapshot, valu
   }
   if (control.kind === 'file') {
     if (!isUpload(value)) throw new InvalidCommitValueError();
+    if (value.bytes.byteLength > maxUploadBytes || !matchesAccept(value.name, value.mimeType, control.accept)) throw new InvalidCommitValueError();
     await locator.setInputFiles({ name: value.name, mimeType: value.mimeType, buffer: Buffer.from(value.bytes) });
     return { kind: 'file', name: value.name, size: value.bytes.byteLength, mimeType: value.mimeType };
   }
   return assertNever(control);
+}
+
+function matchesAccept(name: string, mimeType: string, accept: string): boolean {
+  const tokens = accept.split(',').map((token) => token.trim().toLowerCase()).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const normalizedType = mimeType.split(';', 1)[0].trim().toLowerCase();
+  const lowerName = name.toLowerCase();
+  return tokens.some((token) => {
+    if (token.startsWith('.')) return lowerName.endsWith(token);
+    if (/^[^/\s]+\/\*$/.test(token)) return normalizedType.startsWith(token.slice(0, -1));
+    if (/^[^/\s]+\/[^/\s]+$/.test(token)) return normalizedType === token;
+    return false;
+  });
 }
 
 function resolveOption(options: readonly ControlOption[], value: string): ControlOption {

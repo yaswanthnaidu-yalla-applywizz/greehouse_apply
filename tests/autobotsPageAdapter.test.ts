@@ -123,6 +123,54 @@ it('uploads caller-provided bytes without accepting a filesystem path', async ()
   await page.close();
 });
 
+it('rejects uploads that violate native accept constraints or the configured size limit', async () => {
+  const page = await fixture('<input id="resume" type="file" accept=".pdf, application/*" multiple>');
+  const adapter = createGreenhousePageAdapter(page, { maxUploadBytes: 4 });
+  const target = await adapter.bindControl({ referenceId: 'frame-main:upload-constraints', locator: page.locator('#resume') });
+  const observation = await adapter.observe(target);
+
+  await assert.rejects(adapter.commitField({ target, observation, value: { kind: 'upload', name: 'resume.txt', mimeType: 'text/plain', bytes: new Uint8Array([1]) } }), InvalidCommitValueError);
+  await assert.rejects(adapter.commitField({ target, observation, value: { kind: 'upload', name: 'resume.pdf', mimeType: 'application/pdf', bytes: new Uint8Array([1, 2, 3, 4, 5]) } }), InvalidCommitValueError);
+  await assert.rejects(adapter.commitField({ target, observation, value: [{ kind: 'upload', name: 'one.pdf', mimeType: 'application/pdf', bytes: new Uint8Array([1]) }] as never }), InvalidCommitValueError);
+  const result = await adapter.commitField({ target, observation, value: { kind: 'upload', name: 'resume.bin', mimeType: 'application/octet-stream', bytes: new Uint8Array([1, 2]) } });
+  assert.equal(result.committed, true);
+  await page.close();
+});
+
+it('does not fill a replacement node after the original control was observed', async () => {
+  const page = await fixture('<input id="email" value="before">');
+  const adapter = createGreenhousePageAdapter(page);
+  const target = await adapter.bindControl({ referenceId: 'frame-main:replace-race', locator: page.locator('#email') });
+  const observation = await adapter.observe(target);
+  await page.locator('#email').evaluate((element) => {
+    const original = element as HTMLInputElement;
+    const checkValidity = original.checkValidity.bind(original);
+    original.checkValidity = () => {
+      original.replaceWith(original.cloneNode(true));
+      return checkValidity();
+    };
+  });
+
+  await assert.rejects(adapter.commitField({ target, observation, value: 'after' }));
+  assert.equal(await page.locator('#email').inputValue(), 'before');
+  await page.close();
+});
+
+it('reports an upload uncommitted when native file constraints change during the action', async () => {
+  const page = await fixture('<input id="resume" type="file" accept="application/pdf"><script>document.querySelector("#resume").addEventListener("input", event => { event.currentTarget.accept = "image/*"; });</script>');
+  const adapter = createGreenhousePageAdapter(page);
+  const target = await adapter.bindControl({ referenceId: 'frame-main:upload-changing-constraints', locator: page.locator('#resume') });
+  const observation = await adapter.observe(target);
+
+  const result = await adapter.commitField({ target, observation, value: { kind: 'upload', name: 'resume.pdf', mimeType: 'application/pdf', bytes: new Uint8Array([1, 2]) } });
+
+  assert.equal(result.committed, false);
+  assert.equal(result.observation.control.kind, 'file');
+  if (result.observation.control.kind !== 'file') assert.fail('file input expected');
+  assert.equal(result.observation.control.accept, 'image/*');
+  await page.close();
+});
+
 it('rejects unsupported password controls without exposing their value', async () => {
   const page = await fixture('<input id="password" type="password" value="secret-value">');
   const adapter = createGreenhousePageAdapter(page);

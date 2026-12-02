@@ -23,5 +23,6 @@ export type PageControlObservation = Readonly<{
 }>;
 
 export type InMemoryFileUpload = Readonly<{ kind: 'upload'; name: string; mimeType: string; bytes: Uint8Array }>;
+export type PageAdapterOptions = Readonly<{ maxUploadBytes?: number }>;
 export type ResolvedControlValue = string | boolean | InMemoryFileUpload;
 export type CommitFieldResult = Readonly<{ committed: boolean; observation: PageControlObservation }>;
