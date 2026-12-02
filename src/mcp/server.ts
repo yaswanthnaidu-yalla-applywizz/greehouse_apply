@@ -1,0 +1,201 @@
+﻿import express from 'express';
+import type { Server as HttpServer } from 'node:http';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+import { getProfile, type ProfileRow } from '../db/profiles.js';
+import { assertSupabaseReady, getDbClient } from '../db/client.js';
+import { upsertAnswerConfirmed } from '../db/qaBank.js';
+import { AnswerResolver } from '../resolver/answerResolver.js';
+import { getOrParseResume, type ResumeParsedRow } from '../resolver/tier2ResumeParse.js';
+import type { QABankRow } from '../db/qaBank.js';
+import type { ResolvedField, ScannedField } from '../types/index.js';
+import type { ResolutionJobContext } from '../resolver/answerResolver.js';
+import { requireLocalBearer, requireRunBearer } from './auth.js';
+import { registerCandidateTools } from './candidateTools.js';
+import { registerResolutionTools } from './resolutionTools.js';
+import { readResumeCacheBeforeParse, registerResumeTool, serveResumeReference, type ResumeReferences } from './resumeTools.js';
+import { registerQaTools } from './qaTools.js';
+import { RunBindings, isLoopbackHostname, type QaConfirmation } from './runBindings.js';
+
+export type CandidateContext = {
+  applywizzId: string;
+  displayName: string;
+  email: string | null;
+  phone: string | null;
+  location: string | null;
+  resumeAvailable: boolean;
+};
+export type ResolvedMcpField = {
+  fieldId: string;
+  pageId: string;
+  occurrenceId: string;
+  value: string | string[] | boolean | null;
+  fingerprint: string;
+  tier: number | 'run_answer' | null;
+  provenance: string;
+  needsInput: boolean;
+};
+export type GreenhouseMcpDependencies = {
+  getCandidate: (awlId: string) => Promise<CandidateContext | null>;
+  resolveFields: (input: { applywizzId: string; fields: ScannedField[]; jobContext: ResolutionJobContext }) => Promise<ResolvedField[]>;
+  getResumeText: (awlId: string) => Promise<string | null>;
+  saveConfirmedAnswer: (confirmation: QaConfirmation) => Promise<void>;
+};
+
+const BindingSchema = z.object({ contractVersion: z.literal(1), runId: z.string().uuid(), awlId: z.string().min(1), url: z.string().url(), operatorId: z.string().min(1) }).strict();
+const ObservationSchema = z.object({
+  contractVersion: z.literal(1), runId: z.string().uuid(), revision: z.number().int().nonnegative(), pageId: z.string().min(1),
+  fields: z.array(z.object({ fieldId: z.string(), name: z.string(), label: z.string(), type: z.string(), isRequired: z.boolean(), options: z.array(z.string()), pageId: z.string(), occurrenceId: z.string() }).strict()),
+  jobContext: z.object({ companyName: z.string(), jobTitle: z.string() }).strict(),
+}).strict();
+const RunAnswerSchema = z.object({ contractVersion: z.literal(1), runId: z.string().uuid(), revision: z.number().int().nonnegative(), pageId: z.string(), occurrenceId: z.string(), value: z.string() }).strict();
+const QaConfirmationSchema = RunAnswerSchema;
+
+function jsonToolServer(bindings: RunBindings, dependencies: GreenhouseMcpDependencies, references: ResumeReferences, baseUrl: () => string, authorizedRunId: string): McpServer {
+  const server = new McpServer({ name: 'greenhouse-candidate-service', version: '1.0.0' });
+  registerCandidateTools(server, bindings, dependencies, authorizedRunId);
+  registerResolutionTools(server, bindings, dependencies, authorizedRunId);
+  registerResumeTool(server, bindings, dependencies, references, baseUrl, authorizedRunId);
+  registerQaTools(server, bindings, dependencies, authorizedRunId);
+  return server;
+}
+
+function defaultDependencies(): GreenhouseMcpDependencies {
+  const resolver = new AnswerResolver();
+  const readParsedResumeCache = async (awlId: string): Promise<ResumeParsedRow | null> => {
+    const { data, error } = await getDbClient()
+      .from('candidate_resume_parsed')
+      .select('raw_text,structured')
+      .eq('applywizz_id', awlId)
+      .maybeSingle();
+    if (error) {
+      if (error.code === 'PGRST205' || error.code === '42P01') return null;
+      throw new Error('Candidate parsed-resume cache lookup failed.');
+    }
+    if (!data) return null;
+    return {
+      applywizz_id: awlId,
+      raw_text: typeof data.raw_text === 'string' ? data.raw_text : '',
+      structured: data.structured && typeof data.structured === 'object' ? data.structured : { skills: [], experience: [], education: [], rawSections: {} },
+      parse_failed: false,
+    };
+  };
+  return {
+    getCandidate: async (awlId) => {
+      assertSupabaseReady();
+      const profile: ProfileRow | null = await getProfile(awlId);
+      if (!profile) return null;
+      const resume = Boolean(profile.resume_text?.trim() || profile.resume_storage_path?.trim());
+      return {
+        applywizzId: awlId,
+        displayName: profile.client_name || awlId,
+        email: profile.company_email || null,
+        phone: profile.phone || null,
+        location: profile.location || null,
+        resumeAvailable: resume,
+      };
+    },
+    resolveFields: async ({ applywizzId, fields, jobContext }) => {
+      assertSupabaseReady();
+      const parsedResume = fields.length > 0
+        ? await readResumeCacheBeforeParse(applywizzId, readParsedResumeCache, getOrParseResume)
+        : null;
+      return resolver.resolveFormFields(applywizzId, fields, { companyName: jobContext.companyName, jobTitle: jobContext.jobTitle }, { parsedResume }, { mode: 'live', optionalPolicy: 'known-only' });
+    },
+    getResumeText: async (awlId) => {
+      assertSupabaseReady();
+      return (await readResumeCacheBeforeParse(awlId, readParsedResumeCache, getOrParseResume))?.raw_text || null;
+    },
+    saveConfirmedAnswer: async (confirmation) => {
+      assertSupabaseReady();
+      const entry: QABankRow = {
+        applywizz_id: confirmation.awlId,
+        question_fingerprint: confirmation.fingerprint,
+        question_label: confirmation.label,
+        field_type: confirmation.type,
+        value: confirmation.value,
+        source: 'manual',
+        confidence: 1,
+      };
+      await upsertAnswerConfirmed(entry);
+    },
+  };
+}
+
+export type GreenhouseMcpOptions = {
+  host?: string;
+  port?: number;
+  coordinatorToken: string;
+  dependencies?: GreenhouseMcpDependencies;
+};
+export type GreenhouseMcpHandle = { url: string; close: () => Promise<void> };
+
+export async function startGreenhouseMcp(options: GreenhouseMcpOptions): Promise<GreenhouseMcpHandle> {
+  const host = options.host || '127.0.0.1';
+  const port = options.port ?? 3210;
+  if (!isLoopbackHostname(host)) throw new Error('Greenhouse MCP must bind to a loopback address.');
+  if (!options.coordinatorToken) throw new Error('Coordinator bearer token is required.');
+  const bindings = new RunBindings();
+  const dependencies = options.dependencies || defaultDependencies();
+  const references: ResumeReferences = new Map();
+  let publicUrl = '';
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '1mb' }));
+  app.post('/coordinator/bind_run', requireLocalBearer(options.coordinatorToken), async (request, response) => {
+    const parsed = BindingSchema.safeParse(request.body);
+    if (!parsed.success) { response.status(400).json({ error: 'Invalid run binding.' }); return; }
+    try {
+      const candidate = await dependencies.getCandidate(parsed.data.awlId);
+      if (!candidate) { response.status(404).json({ error: 'Candidate not found.' }); return; }
+      const binding = bindings.bind({ runId: parsed.data.runId, awlId: parsed.data.awlId, url: parsed.data.url, operatorId: parsed.data.operatorId });
+      response.status(201).json({ contractVersion: parsed.data.contractVersion, bound: true, modelToken: binding.modelToken });
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Run is already bound to different candidate context.') { response.status(409).json({ error: error.message }); return; }
+      response.status(503).json({ error: 'Candidate service unavailable.' });
+    }
+  });
+  app.post('/coordinator/observe', requireLocalBearer(options.coordinatorToken), (request, response) => {
+    const parsed = ObservationSchema.safeParse(request.body);
+    if (!parsed.success) { response.status(400).json({ error: 'Invalid run observation.' }); return; }
+    try {
+      bindings.observe({ runId: parsed.data.runId, revision: parsed.data.revision, pageId: parsed.data.pageId, fields: parsed.data.fields, jobContext: parsed.data.jobContext });
+      response.status(200).json({ contractVersion: parsed.data.contractVersion, observed: true });
+    } catch (error) { response.status(409).json({ error: error instanceof Error ? error.message : 'Observation rejected.' }); }
+  });
+  app.post('/coordinator/run_answer', requireLocalBearer(options.coordinatorToken), (request, response) => {
+    const parsed = RunAnswerSchema.safeParse(request.body);
+    if (!parsed.success) { response.status(400).json({ error: 'Invalid run answer.' }); return; }
+    try { bindings.recordAnswer(parsed.data); response.status(201).json({ contractVersion: parsed.data.contractVersion, recorded: true }); }
+    catch (error) { response.status(409).json({ error: error instanceof Error ? error.message : 'Run answer rejected.' }); }
+  });
+  app.post('/coordinator/qa_confirmation', requireLocalBearer(options.coordinatorToken), (request, response) => {
+    const parsed = QaConfirmationSchema.safeParse(request.body);
+    if (!parsed.success) { response.status(400).json({ error: 'Invalid QA confirmation.' }); return; }
+    try { response.status(201).json({ contractVersion: parsed.data.contractVersion, confirmationId: bindings.createQaConfirmation(parsed.data).id }); }
+    catch (error) { response.status(409).json({ error: error instanceof Error ? error.message : 'QA confirmation rejected.' }); }
+  });
+  app.get('/resources/resume/:token', requireRunBearer(bindings), (request, response) => serveResumeReference(references, request, response, response.locals.authorizedRunId));
+  app.post('/mcp', requireRunBearer(bindings), async (request, response) => {
+    const server = jsonToolServer(bindings, dependencies, references, () => publicUrl, response.locals.authorizedRunId);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    response.on('close', () => { void transport.close(); void server.close(); });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(request, response, request.body);
+    } catch (error) {
+      if (!response.headersSent) response.status(500).json({ error: error instanceof Error ? error.message : 'MCP request failed.' });
+    }
+  });
+  const httpServer: HttpServer = await new Promise((resolve, reject) => {
+    const listening = app.listen(port, host, () => resolve(listening));
+    listening.once('error', reject);
+  });
+  const address = httpServer.address();
+  if (!address || typeof address === 'string') { await new Promise<void>((resolve) => httpServer.close(() => resolve())); throw new Error('Greenhouse MCP listener did not bind a TCP port.'); }
+  const urlHost = host.includes(':') ? `[${host}]` : host;
+  publicUrl = `http://${urlHost}:${address.port}`;
+  return { url: publicUrl, close: () => new Promise<void>((resolve, reject) => httpServer.close((error) => error ? reject(error) : resolve())) };
+}
+

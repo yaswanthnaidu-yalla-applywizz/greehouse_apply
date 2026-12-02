@@ -9,6 +9,7 @@
     "build:dashboard": "vite build",
     "dev:dashboard": "vite dev",
     "start": "tsx src/index.ts",
+    "mcp:autobots": "tsx scripts/startAutobotsMcp.ts",
     "start:sample": "tsx src/index.ts --candidate=AWL-31428 --maxJobs=10",
     "demo": "npx tsx scripts/demo.ts",
     "demo:fixture-31428": "tsx scripts/syncDemoFixture31428.ts",
@@ -62,6 +63,7 @@
     "node": ">=22.0.0"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@supabase/supabase-js": "^2.116.0",
     "axios": "^1.7.9",
     "compression": "^1.8.2",
