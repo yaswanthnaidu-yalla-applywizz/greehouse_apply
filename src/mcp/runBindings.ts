@@ -33,10 +33,16 @@ export type QaConfirmation = {
   label: string;
   type: string;
   fingerprint: string;
+  pageId: string;
+  occurrenceId: string;
+  constraintHash: string;
   value: string;
   operatorId: string;
+  expiresAt: number;
   used: boolean;
 };
+
+export const DEFAULT_QA_CONFIRMATION_TTL_MS = 5 * 60 * 1000;
 
 export function constraintHash(field: McpField): string {
   return createHash('sha256').update(JSON.stringify({
@@ -65,6 +71,11 @@ export function constantTimeEqual(expected: string, received: string): boolean {
 export class RunBindings {
   private readonly runs = new Map<string, RunBinding>();
   private readonly confirmations = new Map<string, QaConfirmation>();
+
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly qaConfirmationTtlMs = DEFAULT_QA_CONFIRMATION_TTL_MS,
+  ) {}
 
   bind(input: { runId: string; awlId: string; url: string; operatorId: string }): RunBinding {
     const existing = this.runs.get(input.runId);
@@ -145,8 +156,12 @@ export class RunBindings {
       label: field.label,
       type: field.type,
       fingerprint: generateFingerprint(field.label, field.type),
+      pageId: field.pageId,
+      occurrenceId: field.occurrenceId,
+      constraintHash: constraintHash(field),
       value: input.value,
       operatorId: binding.operatorId,
+      expiresAt: this.now() + this.qaConfirmationTtlMs,
       used: false,
     };
     this.confirmations.set(id, confirmation);
@@ -156,6 +171,22 @@ export class RunBindings {
   consumeQaConfirmation(runId: string, confirmationId: string): QaConfirmation {
     const confirmation = this.confirmations.get(confirmationId);
     if (!confirmation || confirmation.runId !== runId || confirmation.used) throw new Error('QA confirmation is invalid, expired, or already used.');
+    const binding = this.get(runId);
+    const field = binding.fields.find((item) => item.pageId === confirmation.pageId && item.occurrenceId === confirmation.occurrenceId);
+    if (
+      confirmation.expiresAt <= this.now()
+      || binding.awlId !== confirmation.awlId
+      || binding.operatorId !== confirmation.operatorId
+      || binding.pageId !== confirmation.pageId
+      || !field
+      || field.label !== confirmation.label
+      || field.type !== confirmation.type
+      || constraintHash(field) !== confirmation.constraintHash
+      || (field.options.length > 0 && !field.options.some((option) => option.trim().toLowerCase() === confirmation.value.trim().toLowerCase()))
+    ) {
+      confirmation.used = true;
+      throw new Error('QA confirmation is invalid, expired, or already used.');
+    }
     confirmation.used = true;
     return confirmation;
   }
