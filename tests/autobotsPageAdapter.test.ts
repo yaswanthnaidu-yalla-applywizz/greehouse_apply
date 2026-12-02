@@ -10,7 +10,13 @@ import {
 
 let browser: Browser;
 before(async () => {
-  browser = await chromium.launch({ headless: true });
+  const configuredChannel = process.env.AUTOBOTS_TEST_BROWSER_CHANNEL;
+  const channel =
+    configuredChannel === 'chrome' || configuredChannel === 'msedge' ? configuredChannel : undefined;
+  if (configuredChannel && !channel) {
+    throw new Error('AUTOBOTS_TEST_BROWSER_CHANNEL must be chrome or msedge.');
+  }
+  browser = await chromium.launch({ headless: true, ...(channel ? { channel } : {}) });
 });
 after(async () => {
   await browser?.close();
