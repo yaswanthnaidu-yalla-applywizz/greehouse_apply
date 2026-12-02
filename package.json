@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc && vite build",
-    "build:dashboard": "vite build",
+    "build:autobots-adapter": "tsc -p tsconfig.autobots-adapter.json",\n    "build:dashboard": "vite build",
     "dev:dashboard": "vite dev",
     "start": "tsx src/index.ts",
     "mcp:autobots": "tsx scripts/startAutobotsMcp.ts",
@@ -105,3 +105,4 @@
     "vitest": "^5.0.4"
   }
 }
+\n
