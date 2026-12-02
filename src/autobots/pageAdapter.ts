@@ -62,7 +62,8 @@ export function createGreenhousePageAdapter(page: Page) {
       throw new UnsupportedControlError('The control locator must identify one visible control.');
     }
 
-    const target: PageControlTarget = { referenceId, [targetBrand]: true };\n    Object.freeze(target);
+    const target: PageControlTarget = { referenceId, [targetBrand]: true };
+    Object.freeze(target);
     locators.set(target, input.locator);
     references.add(referenceId);
     return target;
@@ -344,4 +345,4 @@ function isUpload(value: ResolvedControlValue): value is InMemoryFileUpload {
 
 function assertNever(_value: never): never {
   throw new UnsupportedControlError('Unsupported adapter value kind.');
-}\n\n\n\n\n\n\n
+}

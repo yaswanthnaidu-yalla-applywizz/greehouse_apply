@@ -9,4 +9,4 @@
   },
   "include": ["src/autobots/**/*.ts"],
   "exclude": []
-}\n
+}

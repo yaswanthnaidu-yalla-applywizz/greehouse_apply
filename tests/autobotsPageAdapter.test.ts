@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { after, before, it } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright';
 import {
-  createGreenhousePageAdapter,\n  InvalidCommitValueError,
+  createGreenhousePageAdapter,
+  InvalidCommitValueError,
   StaleObservationError,
   UnsupportedControlError,
 } from '../src/autobots/pageAdapter.js';
@@ -144,7 +145,8 @@ it('reports failed readback when page logic reverts the input value', async () =
   if (result.observation.control.kind !== 'text') assert.fail('text input expected');
   assert.equal(result.observation.control.value, 'before');
   await page.close();
-});\n\n
+});
+
 it('commits only the caller-bound radio option in its native group', async () => {
   const page = await fixture('<fieldset><label><input type="radio" name="work" value="remote">Remote</label><label><input id="hybrid" type="radio" name="work" value="hybrid">Hybrid</label></fieldset>');
   const adapter = createGreenhousePageAdapter(page);
@@ -179,4 +181,4 @@ it('rejects disabled controls before changing them', async () => {
   await assert.rejects(adapter.commitField({ target, observation, value: 'after' }), UnsupportedControlError);
   assert.equal(await page.locator('#email').inputValue(), 'before');
   await page.close();
-});\n
+});
