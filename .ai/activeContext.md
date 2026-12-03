@@ -1,3 +1,15 @@
+# CapSolver submission-time CAPTCHA integration (2026-12-03, implemented — not deployed)
+
+- Implemented all 10 tasks from `docs/plans/2026-12-03-capsolver-integration.md`: `CAPTCHA_REQUIRED` status + migration 053, CapSolver config, client, solver, Greenhouse/Ashby/Lever wiring, dashboard badge + re-dispatch, and docs.
+- CapSolver submission-time CAPTCHA integration is implemented behind `CAPSOLVER_ENABLED` + `CAPSOLVER_API_KEY`. No key is provisioned yet, so the feature is inert. Unsupported challenges hold as `CAPTCHA_REQUIRED`.
+- Verification: `npm run typecheck` clean; `tests/capsolverClient.test.ts` (5) and `tests/captchaSolver.test.ts` (6) pass; existing `test:vitest` suite 112/112. Live dry-run and sandbox migration gates were not run in this session.
+- Not merged/deployed. After merge: set `CAPSOLVER_ENABLED=true` in Railway and add `CAPSOLVER_API_KEY` when the account exists; migration 053 must be applied to DB 2.
+
+# Autobots documentation staging (2026-12-01)
+
+- Prepared docs-only handoff under `.ai/autobots-staging` for the standalone Autobots project, including scoped task-observer assets and mini-DOM source reference.
+- No runtime implementation, production changes, or Autobots behavior verification. Source workflow audit and product design are documented separately from proposed future behavior.
+
 # Assistant Wizard local verification checkpoint (2026-11-30)
 
 - `npm run typecheck` passed; the `tests/assistant/` suite passed 74/74 with a temporary in-memory Node `os.userInfo` compatibility shim; `npm.cmd run build:dashboard` passed.
@@ -2732,4 +2744,11 @@ Cross River follow-up reproduced a false-positive React-Select commitment result
 # Ashby Apify preflight fallback (2026-11-17)
 
 - Local implementation adds an optional Apify residential fallback after unsuccessful Massive preflight attempts. It has not been deployed or verified with Apify credentials. Preserve challenge and post-submit safeguards. See `docs/superpowers/plans/2026-11-17-ashby-apify-preflight-fallback.md`.
+
+# Current Focus — Local MCP agent checkpoint (2026-12-03)
+
+- Resume pointer: [local MCP agent checkpoint handoff](local-mcp-agent-handoff.md). The recorded feature branches are separate from the unverified parent TwinLens combined Graphify state.
+- Implementation is in progress across isolated Autobots and Greenhouse checkouts; current branch/worktree pointers, exact pending gates, and resume commands are in [the local MCP agent handoff](local-mcp-agent-handoff.md).
+- Tasks 1–2 are complete/reviewed. Task 3 Docker runtime verification is blocked on published host-port allocation and has unvalidated current WIP. Task 4 browser test is pending; its build/typecheck and package hash do not prove runtime behavior. Tasks 5–11 have not started.
+- Do not claim the parent TwinLens combined Graphify is ready: its semantic build timed out and fallback state is unknown. No code changes, tests, Docker probes, submissions, deployment, push, migrations, or DB2 writes were made in this checkpoint.
 

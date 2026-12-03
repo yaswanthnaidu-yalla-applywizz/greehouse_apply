@@ -84,6 +84,7 @@ import { captureFailureDiagnostics } from './domFailureCapture.js';
 import { browserManager, type ManagedBrowser } from './browserManager.js';
 import { validateGreenhouseSubmission } from './greenhouseValidation.js';
 import { remediateUncommittedFields } from './realtimeRemediator.js';
+import { solveCaptchaIfPresent, toCaptchaErrorDetails, isCaptchaSolverEnabled } from './captcha/captchaSolver.js';
 
 const log = createLogger('Live Submit');
 const RESUMES_BUCKET = 'resumes';
@@ -1093,6 +1094,34 @@ export async function handlePostSubmitResponse(params: {
       `[Live Submit] 🚀 Submission responded successfully (urlChanged=${urlChanged}, url=${currentUrl}). Continuing to confirmation verification...`
     );
   } else {
+    const postSubmitCaptcha = await solveCaptchaIfPresent({
+      ats: 'greenhouse',
+      page,
+      allowPassive: true,
+    });
+
+    if (postSubmitCaptcha.status === 'solved') {
+      log.info('[Live Submit] 🛡️ CAPTCHA solved after submit; waiting for the site callback.');
+      await page.waitForTimeout(3000);
+    } else if (
+      postSubmitCaptcha.status !== 'not_present' &&
+      !(postSubmitCaptcha.status === 'unsupported' && postSubmitCaptcha.reason === 'capsolver_disabled')
+    ) {
+      // Do not transition to CAPTCHA_REQUIRED here; submit intent is already recorded.
+      log.warn(
+        `[Live Submit] ⚠️ Post-submit CAPTCHA not solved (${postSubmitCaptcha.status}: ${'reason' in postSubmitCaptcha ? postSubmitCaptcha.reason : 'n/a'}).`
+      );
+      if (application.id) {
+        await updateStatus(application.id, 'APPLYING', {
+          error_details: {
+            captcha: toCaptchaErrorDetails(postSubmitCaptcha, 'greenhouse'),
+            stage: 'POST_SUBMIT_CHALLENGE',
+          },
+          job_url: application.job_url,
+        }).catch(() => {});
+      }
+    }
+
     const otpField = await detectOTPField(page);
     if (otpField.found) {
       log.warn(
@@ -1499,7 +1528,7 @@ export async function runLiveSubmit(
   let keepSessionOpen = false;
   let screenshotCaptured = false;
   let submissionIntentRecorded = false;
-  let terminalStatus: 'APPLIED' | 'SKIPPED' | 'FILTERED_OUT' | 'OTP_REQUIRED' | 'EMAIL_PROOF_PENDING' | 'FAILED' | null = null;
+  let terminalStatus: 'APPLIED' | 'SKIPPED' | 'FILTERED_OUT' | 'OTP_REQUIRED' | 'EMAIL_PROOF_PENDING' | 'CAPTCHA_REQUIRED' | 'FAILED' | null = null;
 
   try {
     try {
@@ -1616,26 +1645,70 @@ export async function runLiveSubmit(
       };
     }
 
-    // Check for blocking Cloudflare Turnstile / anti-bot challenge on page load
+    // Detect and attempt to solve any blocking Cloudflare Turnstile / anti-bot challenge on page load
     const turnstileFrame = page.locator(
       'iframe[title*="Cloudflare"]:has-text("Verify you are human"), iframe[src*="challenges.cloudflare.com"], div#challenge-stage'
     ).first();
-    if ((await turnstileFrame.count()) > 0 && (await turnstileFrame.isVisible().catch(() => false))) {
-      const skipReason = 'cloudflare_turnstile';
-      log.warn(`[Live Submit] 🛡️ Cloudflare Turnstile anti-bot challenge detected on ${targetUrl}. Marking SKIPPED.`);
+
+    const preflightCaptcha = await solveCaptchaIfPresent({
+      ats: 'greenhouse',
+      page,
+      allowPassive: true,
+    });
+
+    const legacyTurnstileVisible =
+      (await turnstileFrame.count()) > 0 && (await turnstileFrame.isVisible().catch(() => false));
+
+    if (preflightCaptcha.status === 'solved') {
+      log.info('[Live Submit] 🛡️ CAPTCHA solved during preflight; continuing.');
+    } else if (!isCaptchaSolverEnabled()) {
+      // Preserve today's behavior when the solver is off or has no key.
+      if (legacyTurnstileVisible) {
+        const skipReason = 'cloudflare_turnstile';
+        log.warn(`[Live Submit] 🛡️ Cloudflare Turnstile anti-bot challenge detected on ${targetUrl}. Marking SKIPPED.`);
+        if (application.id) {
+          await updateStatus(application.id, 'SKIPPED', {
+            error_message: 'Skipped due to Cloudflare Turnstile challenge block on job page',
+            error_details: { skipReason, stage: 'PREFLIGHT_CHALLENGE' },
+            job_url: application.job_url,
+          }).catch(() => {});
+        }
+        terminalStatus = 'SKIPPED';
+        return {
+          success: false,
+          status: 'SKIPPED',
+          applicationId,
+          errorMessage: 'Skipped: Cloudflare Turnstile anti-bot challenge detected',
+        };
+      }
+    } else if (
+      preflightCaptcha.status === 'failed' ||
+      preflightCaptcha.status === 'unsupported' ||
+      legacyTurnstileVisible
+    ) {
+      const errorMessage = 'CAPTCHA_REQUIRED: preflight challenge could not be solved';
+      const errorDetails = {
+        captcha: toCaptchaErrorDetails(preflightCaptcha, 'greenhouse'),
+        stage: 'PREFLIGHT_CHALLENGE',
+      };
+      const failedProof = await captureFailedScreenshot(page, application).catch(() => null);
       if (application.id) {
-        await updateStatus(application.id, 'SKIPPED', {
-          error_message: 'Skipped due to Cloudflare Turnstile challenge block on job page',
-          error_details: { skipReason, stage: 'PREFLIGHT_CHALLENGE' },
+        await updateStatus(application.id, 'CAPTCHA_REQUIRED', {
+          error_message: errorMessage,
+          error_details: errorDetails,
+          proof_failed_url: failedProof?.proofFailedUrl || failedProof?.url,
+          proof_failed_captured_at: failedProof?.proofFailedCapturedAt || failedProof?.capturedAt,
           job_url: application.job_url,
         }).catch(() => {});
       }
-      terminalStatus = 'SKIPPED';
+      terminalStatus = 'CAPTCHA_REQUIRED';
       return {
         success: false,
-        status: 'SKIPPED',
+        status: 'CAPTCHA_REQUIRED',
         applicationId,
-        errorMessage: 'Skipped: Cloudflare Turnstile anti-bot challenge detected',
+        errorMessage,
+        proofFailedUrl: failedProof?.proofFailedUrl || failedProof?.url,
+        proofFailedCapturedAt: failedProof?.proofFailedCapturedAt || failedProof?.capturedAt,
       };
     }
 
@@ -1781,6 +1854,42 @@ export async function runLiveSubmit(
         applicationId,
         errorMessage: fillErrMsg,
         summary: fillSummary,
+        proofFailedUrl: failedProof?.proofFailedUrl || failedProof?.url,
+        proofFailedCapturedAt: failedProof?.proofFailedCapturedAt || failedProof?.capturedAt,
+      };
+    }
+
+    const preClickCaptcha = await solveCaptchaIfPresent({
+      ats: 'greenhouse',
+      page,
+      allowPassive: true,
+    });
+
+    if (
+      preClickCaptcha.status === 'failed' ||
+      (preClickCaptcha.status === 'unsupported' && preClickCaptcha.reason !== 'capsolver_disabled')
+    ) {
+      const errorMessage = 'CAPTCHA_REQUIRED: challenge blocked the submit click';
+      const errorDetails = {
+        captcha: toCaptchaErrorDetails(preClickCaptcha, 'greenhouse'),
+        stage: 'PRE_SUBMIT_CLICK',
+      };
+      const failedProof = await captureFailedScreenshot(page, application).catch(() => null);
+      if (application.id) {
+        await updateStatus(application.id, 'CAPTCHA_REQUIRED', {
+          error_message: errorMessage,
+          error_details: errorDetails,
+          proof_failed_url: failedProof?.proofFailedUrl || failedProof?.url,
+          proof_failed_captured_at: failedProof?.proofFailedCapturedAt || failedProof?.capturedAt,
+          job_url: application.job_url,
+        }).catch(() => {});
+      }
+      terminalStatus = 'CAPTCHA_REQUIRED';
+      return {
+        success: false,
+        status: 'CAPTCHA_REQUIRED',
+        applicationId,
+        errorMessage,
         proofFailedUrl: failedProof?.proofFailedUrl || failedProof?.url,
         proofFailedCapturedAt: failedProof?.proofFailedCapturedAt || failedProof?.capturedAt,
       };

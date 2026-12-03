@@ -189,7 +189,8 @@ export const SubmissionControls: React.FC<SubmissionControlsProps> = ({
     (applicationStatus === 'READY_FOR_REVIEW' ||
       applicationStatus === 'DRY_RUN_COMPLETE' ||
     applicationStatus === 'FAILED' ||
-    applicationStatus === 'RETRY');
+    applicationStatus === 'RETRY' ||
+    applicationStatus === 'CAPTCHA_REQUIRED');
   const canDryRun = !isApplying && !isDryRunning;
   const canRetry = isFailed && !questionLimitBlocked && Number(retryCount || 0) < 3;
 

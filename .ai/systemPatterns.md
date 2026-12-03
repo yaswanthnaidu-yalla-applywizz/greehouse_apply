@@ -133,7 +133,7 @@ READY_FOR_REVIEW → APPROVED → QUEUED → APPLYING → APPLIED
                                         → EMAIL_PROOF_PENDING → APPLIED (email proof captured)
                                                              → EMAIL_PROOF_PENDING (10m timeout; manual email screenshot retry remains available)
                                         → FAILED
-                                        → CAPTCHA_REQUIRED / CAPTCHA_TIMEOUT
+                                        → CAPTCHA_REQUIRED (held; browser closed; operator re-dispatch; not in-flight, not submitted)
                                         → OTP_REQUIRED (renamed from CAPTCHA in migration 002)
                 → DRY_RUN_COMPLETE
                 → EXPIRED
@@ -141,6 +141,8 @@ READY_FOR_REVIEW → APPROVED → QUEUED → APPLYING → APPLIED
                 → FILTERED_OUT (unresolved required > 3; migration 032; required AI answers do not filter)
 ```
 `EMAIL_PROOF_PENDING` remains the application status after the 10-minute automatic email-proof timeout. The timeout sets `email_proof_status=manual_review_needed` and keeps manual email screenshot capture available; it does not make the application resubmittable. `SKIPPED` (014) is retired.
+
+`CAPTCHA_REQUIRED` (migration 053) is a held status: the browser is closed and the operator re-dispatches via the existing Submit action. It is in `QUEUE_DONE_STATUSES` and `RESOLVE_STATUS_PRESERVE` so it is not counted as pending or overwritten, but it is **not** in `IN_FLIGHT_STATUSES` or `SUBMITTED_STATUSES`. It is only persisted before a submit click (when `submission_intent_at` is null); after a recorded intent a failed solve keeps `APPLYING`/`FAILED` and records `error_details.captcha`.
 
 ## Two-Level AI Answer Review Architecture (`gh_ai_answer_reviews`)
 
@@ -198,9 +200,19 @@ The dequeue RPC allows another Ashby application for a candidate only after one 
 ### Unified Stealth Browser (`src/submitter/browserManager.ts`)
 Both Greenhouse and Ashby submissions use `BrowserManager` wrapped with `playwright-extra` and `puppeteer-extra-plugin-stealth`. Stealth evasion runs in both headless (Railway prod) and headful (local dry-run) environments.
 
+### Submission-Time CAPTCHA Solving (`src/submitter/captcha/`)
+- **Detect:** reuse `observeAtsVerification()` (`src/submitter/atsVerification.ts`) — no second detector.
+- **Solve:** `solveCaptchaIfPresent()` (`captchaSolver.ts`) extracts the site key from the live DOM, calls CapSolver (`capsolverClient.ts`, `createTask` + `getTaskResult` polling), injects the token, and returns a typed outcome. It never throws.
+- **Flow:** detect challenge → solve via CapSolver → inject token → continue the same submission. Attempted before the submit click and again after the click (post-click never re-clicks once submission intent is recorded).
+- **Activation:** inert unless `CAPSOLVER_ENABLED=true` **and** `CAPSOLVER_API_KEY` is set; otherwise it detects only and returns `unsupported`/`capsolver_disabled`, preserving the prior behavior.
+- **Budget:** 1 attempt per submission run, 120 s cap. Unsupported providers and failed solves hold as `CAPTCHA_REQUIRED` (pre-click) or keep `APPLYING`/`FAILED` with `error_details.captcha` (post-intent).
+- **Proxy rule:** Turnstile tasks are proxy-less; hCaptcha/reCAPTCHA use the browser proxy when one exists; a managed Cloudflare challenge requires a proxy (otherwise `unsupported`). Greenhouse has no browser proxy.
+- OTP is not a CAPTCHA; the OTP path is unchanged.
+
 ### Greenhouse Submission (`src/submitter/liveSubmit.ts`)
 - **Dry-run:** Headful Playwright fill, no submit, screenshot → `DRY_RUN_COMPLETE`
-- **Live submit:** Headless fill → detect CAPTCHA/OTP → pause if needed → submit → watch for confirmation signals → screenshot → `APPLIED`
+- **Live submit:** Headless fill → detect CAPTCHA/OTP → solve CAPTCHA via CapSolver or pause for OTP → submit → watch for confirmation signals → screenshot → `APPLIED`
+- **CAPTCHA:** preflight and pre-click solves can hold the row in `CAPTCHA_REQUIRED`; a post-submit solve waits for the site callback and never re-clicks.
 - CSV job score does not restrict queueing or live submission. The hard `MAX_JOB_QUESTIONS` cap remains enforced.
 - **Confirmation detection:** tab title = "Thank you for applying" OR DOM keywords ("thanks", "applying", "track your application") OR URL contains `/confirmation`
 - **Cascade fields:** `cascadeDetector.ts` handles conditional/dependent form fields
@@ -223,6 +235,7 @@ Both Greenhouse and Ashby submissions use `BrowserManager` wrapped with `playwri
   - Native file upload injection for resume.
 - **Confirmation Detection:** Verifies green success banner with text:
   `"Your application was successfully submitted. We'll contact you if there are next steps."`
+- **CAPTCHA:** `throwIfAshbyChallenge()` solves via CapSolver at `FORM_FILL` and `PRE_SUBMIT`; `waitForSubmitConfirmation()` solves then re-checks before throwing. When the solver is disabled it throws the existing `EXTERNAL_POLICY:INTERACTIVE_CHALLENGE` unchanged.
 - **Rate-Limiting Guards (Migration 037 RPC):** Atomic selection in `get_next_queued_application()`:
   - 40–60 min jittered gap per candidate (`applywizz_id`).
   - 48-hour client-company cooldown.
@@ -230,7 +243,7 @@ Both Greenhouse and Ashby submissions use `BrowserManager` wrapped with `playwri
   - `scheduled_not_before` column ensures smooth paced dispatching.
 
 ### Submission Lifecycle State Rules
-- **An in-flight application is never requeued except for bounded transient retry:** `QUEUED`, `APPLYING`, `OTP_REQUIRED`, `CAPTCHA_REQUIRED` and `EMAIL_PROOF_PENDING` all mean a worker or proof poller owns the application. `PATCH /api/applications/:id/status` translates incoming `APPLYING` to `QUEUED` (submit path) **only** when current status is outside `IN_FLIGHT_STATUSES`; incoming `QUEUED` while in-flight is ignored (use `POST /:id/submit`).
+- **An in-flight application is never requeued except for bounded transient retry:** `QUEUED`, `APPLYING`, `OTP_REQUIRED` and `EMAIL_PROOF_PENDING` all mean a worker or proof poller owns the application. `CAPTCHA_REQUIRED` is held, not in-flight: the browser is closed and the operator re-dispatches. `PATCH /api/applications/:id/status` translates incoming `APPLYING` to `QUEUED` (submit path) **only** when current status is outside `IN_FLIGHT_STATUSES`; incoming `QUEUED` while in-flight is ignored (use `POST /:id/submit`).
 - OTP fetch failures return `OTP_REQUIRED` with `retryReason=OTP_FETCH_FAIL`; the pool requeues that result while the count is below 3.
 - Structured failure diagnostics (`error_details` jsonb, migration 027) are captured on every live submission failure.
 
@@ -452,6 +465,7 @@ Wizard live submission remains disabled until the submission-intent persistence 
 - `037` ashby_rate_limit_rpc
 - `048` ai_answer_reviews (two-level review schema, review events, idempotency keys)
 - `050` submission_intent_marker (nullable, no historical backfill)
+- `053` captcha_required_status (adds `CAPTCHA_REQUIRED` held status)
 - `latest` combined
 
 ## Dashboard roles (email map — no DB)

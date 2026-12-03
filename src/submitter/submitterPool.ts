@@ -471,6 +471,12 @@ export class SubmitterPool {
           }
           await logQueueStatusChange(applicationId, 'APPLYING', finalStatus);
           this.emitFailure(application, failureMessage, result);
+        } else if (result.status === 'CAPTCHA_REQUIRED') {
+          tenantRateLimiter.recordCaptcha(tenantKey);
+          log.warn(
+            `[Submitter] 🧩 Terminal Status → CAPTCHA_REQUIRED (app-${applicationId}) - held for operator re-dispatch`
+          );
+          await logQueueStatusChange(applicationId, 'APPLYING', 'CAPTCHA_REQUIRED');
         } else if (result.status === 'SKIPPED' || result.status === 'FILTERED_OUT') {
           log.info(
             `[Submitter] ⏭️ Terminal Status → ${result.status} (app-${applicationId}) - reason: ${result.errorMessage}`

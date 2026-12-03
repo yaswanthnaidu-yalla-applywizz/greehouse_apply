@@ -111,7 +111,8 @@ CREATE TABLE IF NOT EXISTS gh_candidate_applications (
             'OTP_REQUIRED',
             'EMAIL_PROOF_PENDING',
             'SKIPPED',
-            'FILTERED_OUT'
+            'FILTERED_OUT',
+            'CAPTCHA_REQUIRED'
         )),
 
     submission_order INTEGER,                            -- Global FIFO sequence number for daemon queue
