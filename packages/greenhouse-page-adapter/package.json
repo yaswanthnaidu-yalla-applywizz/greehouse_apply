@@ -1,6 +1,6 @@
 {
   "name": "@applywizz/greenhouse-page-adapter",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Versioned in-process Greenhouse native-control adapter for a caller-owned Playwright Page.",
   "type": "module",

@@ -22,7 +22,8 @@ type ControlState = Readonly<{ documentTimeOrigin: number; control: NativeContro
 type BrowserReadResult =
   | Readonly<{ ok: true; documentTimeOrigin: number; control: NativeControlSnapshot }>
   | Readonly<{ ok: false; reason: string }>;
-type StoredObservation = Readonly<{ observation: PageControlObservation; controlJson: string; handle: ElementHandle }>;
+type StoredObservation = Readonly<{ observation: PageControlObservation; controlJson: string; handle: ElementHandle; ownsHandle: boolean }>;
+type ControlBinding = Readonly<{ locator: Locator }> | Readonly<{ handle: ElementHandle }>;
 
 export class StaleObservationError extends Error {
   constructor() {
@@ -50,12 +51,12 @@ export function createGreenhousePageAdapter(page: Page, options: PageAdapterOpti
   if (!Number.isSafeInteger(maxUploadBytes) || maxUploadBytes < 0) {
     throw new RangeError('maxUploadBytes must be a non-negative safe integer.');
   }
-  const locators = new WeakMap<PageControlTarget, Locator>();
+  const bindings = new WeakMap<PageControlTarget, ControlBinding>();
   const observations = new WeakMap<PageControlTarget, StoredObservation>();
   const references = new Set<string>();
   let revision = 0;
 
-  async function observeHandle(target: PageControlTarget, handle: ElementHandle): Promise<PageControlObservation> {
+  async function observeHandle(target: PageControlTarget, handle: ElementHandle, ownsHandle: boolean): Promise<PageControlObservation> {
     const state = await readControlState(handle);
     const observation: PageControlObservation = Object.freeze({
       contractVersion: ADAPTER_CONTRACT_VERSION,
@@ -65,39 +66,51 @@ export function createGreenhousePageAdapter(page: Page, options: PageAdapterOpti
       constraintsHash: hashConstraints(state.control),
       control: freezeControl(state.control),
     });
-    observations.set(target, { observation, controlJson: JSON.stringify(observation.control), handle });
+    observations.set(target, { observation, controlJson: JSON.stringify(observation.control), handle, ownsHandle });
     return observation;
   }
 
-  async function bindControl(input: { referenceId: string; locator: Locator }): Promise<PageControlTarget> {
+  async function bindControl(input: { referenceId: string; locator: Locator } | { referenceId: string; handle: ElementHandle }): Promise<PageControlTarget> {
     const referenceId = input.referenceId.trim();
     if (!referenceId || referenceId.length > 200 || /[\u0000-\u001f]/.test(referenceId) || references.has(referenceId)) {
       throw new UnsupportedControlError('A unique non-empty control reference is required.');
     }
-    if (input.locator.page() !== page) {
-      throw new UnsupportedControlError('The control locator must belong to the caller-provided Page.');
-    }
-    if ((await input.locator.count()) !== 1 || !(await input.locator.isVisible())) {
-      throw new UnsupportedControlError('The control locator must identify one visible control.');
+    if ('locator' in input) {
+      if (input.locator.page() !== page) {
+        throw new UnsupportedControlError('The control locator must belong to the caller-provided Page.');
+      }
+      if ((await input.locator.count()) !== 1 || !(await input.locator.isVisible())) {
+        throw new UnsupportedControlError('The control locator must identify one visible control.');
+      }
+    } else {
+      const ownerFrame = await input.handle.ownerFrame();
+      if (!ownerFrame || !page.frames().includes(ownerFrame)) {
+        throw new UnsupportedControlError('The control handle must belong to the caller-provided Page.');
+      }
+      if (!(await input.handle.evaluate((element) => element.isConnected)) || !(await input.handle.isVisible())) {
+        throw new StaleObservationError();
+      }
     }
 
     const target: PageControlTarget = { referenceId, [targetBrand]: true };
     Object.freeze(target);
-    locators.set(target, input.locator);
+    bindings.set(target, 'locator' in input ? { locator: input.locator } : { handle: input.handle });
     references.add(referenceId);
     return target;
   }
 
   async function observe(target: PageControlTarget): Promise<PageControlObservation> {
-    const locator = getLocator(target);
-    const handle = await locator.elementHandle();
+    const binding = getBinding(target);
+    const ownsHandle = 'locator' in binding;
+    const handle = ownsHandle ? await binding.locator.elementHandle() : binding.handle;
     if (!handle) throw new StaleObservationError();
+    if (!ownsHandle && !(await handle.evaluate((element) => element.isConnected))) throw new StaleObservationError();
     const previous = observations.get(target);
-    if (previous && previous.handle !== handle) await previous.handle.dispose();
+    if (previous && previous.handle !== handle && previous.ownsHandle) await previous.handle.dispose();
     try {
-      return await observeHandle(target, handle);
+      return await observeHandle(target, handle, ownsHandle ? true : false);
     } catch (error) {
-      await handle.dispose();
+      if (ownsHandle) await handle.dispose();
       throw error;
     }
   }
@@ -135,7 +148,7 @@ export function createGreenhousePageAdapter(page: Page, options: PageAdapterOpti
       }
 
       expected = await applyValue(handle, current.control, input.value, maxUploadBytes);
-      const fresh = await observeHandle(input.target, handle);
+      const fresh = await observeHandle(input.target, handle, previous.ownsHandle);
       const constraintsUnchanged = current.control.kind !== 'file' || hashConstraints(fresh.control) === supplied.constraintsHash;
       return { committed: constraintsUnchanged && readbackMatches(fresh.control, expected), observation: fresh };
     } catch (error) {
@@ -145,10 +158,10 @@ export function createGreenhousePageAdapter(page: Page, options: PageAdapterOpti
     }
   }
 
-  function getLocator(target: PageControlTarget): Locator {
-    const locator = locators.get(target);
-    if (!locator) throw new UnsupportedControlError('The control target was not created by this Page adapter.');
-    return locator;
+  function getBinding(target: PageControlTarget): ControlBinding {
+    const binding = bindings.get(target);
+    if (!binding) throw new UnsupportedControlError('The control target was not created by this Page adapter.');
+    return binding;
   }
 
   return Object.freeze({ contractVersion: ADAPTER_CONTRACT_VERSION, bindControl, observe, commitField });

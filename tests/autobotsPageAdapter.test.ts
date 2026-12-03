@@ -49,6 +49,36 @@ it('commits only the bound control and rejects reuse of its stale observation', 
   await page.close();
 });
 
+it('commits through the caller-owned physical ElementHandle', async () => {
+  const page = await fixture('<input id="physical" value="before">');
+  const handle = await page.locator('#physical').elementHandle();
+  if (!handle) assert.fail('physical input handle expected');
+  const adapter = createGreenhousePageAdapter(page);
+  const target = await adapter.bindControl({ referenceId: 'frame-main:physical-handle', handle });
+  const observation = await adapter.observe(target);
+
+  const result = await adapter.commitField({ target, observation, value: 'after' });
+
+  assert.equal(result.committed, true);
+  assert.equal(await page.locator('#physical').inputValue(), 'after');
+  await page.close();
+});
+
+it('does not retarget a pinned handle after its original node is replaced', async () => {
+  const page = await fixture('<input id="physical" value="before">');
+  const handle = await page.locator('#physical').elementHandle();
+  if (!handle) assert.fail('physical input handle expected');
+  const adapter = createGreenhousePageAdapter(page);
+  const target = await adapter.bindControl({ referenceId: 'frame-main:physical-replace', handle });
+  const observation = await adapter.observe(target);
+  await page.locator('#physical').evaluate((element) => element.replaceWith(element.cloneNode(true)));
+
+  await assert.rejects(adapter.commitField({ target, observation, value: 'after' }), StaleObservationError);
+  assert.equal(await page.locator('#physical').inputValue(), 'before');
+  assert.equal(await handle.evaluate((element) => element.isConnected), false);
+  await page.close();
+});
+
 it('uses the caller locator to disambiguate repeated labels', async () => {
   const page = await fixture('<label for="one">Email</label><input id="one" value="one"><label for="two">Email</label><input id="two" value="two">');
   const adapter = createGreenhousePageAdapter(page);
