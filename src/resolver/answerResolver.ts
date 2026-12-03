@@ -1189,6 +1189,34 @@ export class AnswerResolver {
     return this.unresolvedField(field);
   }
 
+  private async resolveKnownOptionalField(
+    applywizzId: string,
+    field: ScannedField,
+    context: { profile: ProfileRow | null; parsedResume: ResumeParsedRow | null; qaEntries: QABankRow[]; execution: ResolutionExecution }
+  ): Promise<ResolvedField> {
+    const resolutionField = field.optionsComplete === false ? { ...field, options: undefined } : field;
+    const execution: ResolutionExecution = {
+      ...context.execution,
+      mode: 'autobots',
+      readExactQaAnswer: context.execution.readExactQaAnswer || (async (candidateId, fingerprint) => {
+        if (candidateId !== applywizzId) return null;
+        const answer = context.qaEntries.find((entry) => entry.question_fingerprint === fingerprint);
+        return answer ? { value: answer.value, confidence: answer.confidence } : null;
+      }),
+    };
+    const tier1 = await resolveTier1(applywizzId, resolutionField, context.profile, execution);
+    if (tier1 && tier1.source === 'supabase' && tier1.resolvedByTier === 1) {
+      const aligned = alignResolvedChoice(field, tier1, getEffectiveFieldOptions(field));
+      if (aligned.value.trim()) return aligned;
+    }
+    const tier2 = await resolveTier2(applywizzId, resolutionField, context.parsedResume);
+    if (tier2) {
+      const aligned = alignResolvedChoice(field, tier2, getEffectiveFieldOptions(field));
+      if (aligned.value.trim()) return aligned;
+    }
+    return this.blankOptionalField(field);
+  }
+
   public async resolveFormFields(
     applywizzId: string,
     fields: ScannedField[],
@@ -1211,16 +1239,18 @@ export class AnswerResolver {
     const hasRequiredFields = fields.some(
       (field) => Boolean(field.isRequired || field.required || field.is_required) || isAttachmentObligation(field)
     );
+    const hasKnownOnlyOptional = execution.optionalPolicy === 'known-only' && fields.some((field) => !Boolean(field.isRequired || field.required || field.is_required) && !isAttachmentObligation(field));
+    const needsCandidateEvidence = hasRequiredFields || hasKnownOnlyOptional;
     const parsedResume =
       evidence?.parsedResume !== undefined
         ? evidence.parsedResume
-        : hasRequiredFields
+        : needsCandidateEvidence
         ? await getOrParseResume(applywizzId)
         : null;
     const qaEntries =
       evidence?.qaEntries !== undefined
         ? evidence.qaEntries
-        : hasRequiredFields
+        : needsCandidateEvidence
         ? await findAnswersByCandidate(applywizzId)
         : [];
 
@@ -1244,7 +1274,9 @@ export class AnswerResolver {
     for (const field of fields) {
       const isRequired = Boolean(field.isRequired || field.required || field.is_required);
       if (!isRequired && !isAttachmentObligation(field)) {
-        resolvedFields.push(this.blankOptionalField(field));
+        resolvedFields.push(execution.optionalPolicy === 'known-only'
+          ? await this.resolveKnownOptionalField(applywizzId, field, { profile, parsedResume, qaEntries, execution })
+          : this.blankOptionalField(field));
         continue;
       }
 
@@ -1285,7 +1317,7 @@ export class AnswerResolver {
       }
     }
 
-    if (execution.mode === 'live' && tier5Pending.length > 0 && profile) {
+    if ((execution.mode === 'live' || execution.mode === 'autobots') && tier5Pending.length > 0 && profile) {
       const resumeText = parsedResume?.raw_text || '';
       const jobDescription = '';
       const effectiveJobContext = {
@@ -1301,14 +1333,9 @@ export class AnswerResolver {
         const chunkSlots = tier5Slots.slice(offset, offset + TIER5_BATCH_CHUNK_SIZE);
         if (chunkFields.length === 0) continue;
 
-        const batchResults = await resolveTier5Batch(
-          applywizzId,
-          chunkFields,
-          profile,
-          effectiveJobContext,
-          resumeText,
-          jobDescription
-        );
+        const batchResults = execution.resolveRequiredTier5
+          ? await execution.resolveRequiredTier5({ applywizzId, fields: chunkFields, profile, jobContext: effectiveJobContext, resumeText, jobDescription })
+          : await resolveTier5Batch(applywizzId, chunkFields, profile, effectiveJobContext, resumeText, jobDescription);
 
         for (let i = 0; i < chunkFields.length; i++) {
           const tier5 = batchResults[i];

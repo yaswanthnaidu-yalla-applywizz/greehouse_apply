@@ -1428,7 +1428,10 @@ export async function resolveTier1(
 
   try {
     const inMemoryQA = (candidateProfile as any)?._qaMap?.get(fingerprint);
-    const cachedQA = inMemoryQA || (await getAnswer(applywizzId, fingerprint));
+    const exactAnswer = execution?.readExactQaAnswer
+      ? await execution.readExactQaAnswer(applywizzId, fingerprint)
+      : await getAnswer(applywizzId, fingerprint);
+    const cachedQA = inMemoryQA || exactAnswer;
     if (cachedQA && cachedQA.value && cachedQA.value.trim().length > 0) {
       let rawVal = cachedQA.value.trim();
 

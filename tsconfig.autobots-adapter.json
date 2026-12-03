@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "./src/autobots",
+    "outDir": "./packages/greenhouse-page-adapter/dist",
+    "declaration": true,
+    "declarationMap": false,
+    "sourceMap": false
+  },
+  "include": ["src/autobots/**/*.ts"],
+  "exclude": []
+}

@@ -298,9 +298,11 @@ export interface IngestFilterReport {
  * - 'unresolved': Could not be resolved by any tier.
  */
 export interface ResolutionExecution {
-  mode?: 'live' | 'dry-run' | 'shadow' | 'evaluation';
+  mode?: 'live' | 'dry-run' | 'shadow' | 'evaluation' | 'autobots';
+  optionalPolicy?: 'known-only';
   recordDecision?: (decision: any) => void;
   readExactQaAnswer?: (applywizzId: string, fingerprint: string) => Promise<{ value: string; confidence?: number } | null>;
+  resolveRequiredTier5?: (input: { applywizzId: string; fields: ScannedField[]; profile: import('../db/profiles.js').ProfileRow; jobContext: { companyName: string; jobTitle: string; jobUrl?: string; role?: string }; resumeText: string; jobDescription: string }) => Promise<ResolvedField[]>;
   semanticSearchAdapters?: SemanticSearchAdapters;
 }
 
