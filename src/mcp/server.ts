@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { getProfile, type ProfileRow } from '../db/profiles.js';
+import { fetchZohoOtpViaApi } from '../services/inbox/zohoStrategy.js';
 import { assertSupabaseReady, getDbClient } from '../db/client.js';
 import { upsertAnswerConfirmed } from '../db/qaBank.js';
 import { AnswerResolver } from '../resolver/answerResolver.js';
@@ -36,11 +37,13 @@ export type ResolvedMcpField = {
   provenance: string;
   needsInput: boolean;
 };
+export type CandidateResumeFile = { buffer: Buffer; fileName: string; contentType: 'application/pdf' | 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
 export type GreenhouseMcpDependencies = {
   getCandidate: (awlId: string) => Promise<CandidateContext | null>;
   resolveFields: (input: { applywizzId: string; fields: ScannedField[]; jobContext: ResolutionJobContext }) => Promise<ResolvedField[]>;
-  getResumeText: (awlId: string) => Promise<string | null>;
+  getResumeFile: (awlId: string) => Promise<CandidateResumeFile | null>;
   saveConfirmedAnswer: (confirmation: QaConfirmation) => Promise<void>;
+  fetchOtp?: (input: { awlId: string; companyName?: string; sinceTimestamp: number; timeoutMs?: number }) => Promise<{ found: boolean; code: string | null; reason?: string }>;
 };
 
 const BindingSchema = z.object({ contractVersion: z.literal(1), runId: z.string().uuid(), awlId: z.string().min(1), url: z.string().url(), operatorId: z.string().min(1) }).strict();
@@ -51,6 +54,13 @@ const ObservationSchema = z.object({
 }).strict();
 const RunAnswerSchema = z.object({ contractVersion: z.literal(1), runId: z.string().uuid(), revision: z.number().int().nonnegative(), pageId: z.string(), occurrenceId: z.string(), value: z.string() }).strict();
 const QaConfirmationSchema = RunAnswerSchema;
+const FetchOtpSchema = z.object({
+  contractVersion: z.literal(1),
+  runId: z.string().uuid(),
+  companyName: z.string().optional(),
+  sinceTimestamp: z.number().finite().positive(),
+  timeoutMs: z.number().int().min(1_000).max(90_000).optional(),
+}).strict();
 
 function jsonToolServer(bindings: RunBindings, dependencies: GreenhouseMcpDependencies, references: ResumeReferences, baseUrl: () => string, authorizedRunId: string): McpServer {
   const server = new McpServer({ name: 'greenhouse-candidate-service', version: '1.0.0' });
@@ -86,7 +96,7 @@ function defaultDependencies(): GreenhouseMcpDependencies {
       assertSupabaseReady();
       const profile: ProfileRow | null = await getProfile(awlId);
       if (!profile) return null;
-      const resume = Boolean(profile.resume_text?.trim() || profile.resume_storage_path?.trim());
+      const resume = Boolean(profile.resume_storage_path?.trim());
       return {
         applywizzId: awlId,
         displayName: profile.client_name || awlId,
@@ -103,9 +113,26 @@ function defaultDependencies(): GreenhouseMcpDependencies {
         : null;
       return resolver.resolveFormFields(applywizzId, fields, { companyName: jobContext.companyName, jobTitle: jobContext.jobTitle }, { parsedResume }, { mode: 'live', optionalPolicy: 'known-only' });
     },
-    getResumeText: async (awlId) => {
+    getResumeFile: async (awlId) => {
       assertSupabaseReady();
-      return (await readResumeCacheBeforeParse(awlId, readParsedResumeCache, getOrParseResume))?.raw_text || null;
+      const profile = await getProfile(awlId);
+      const storagePath = profile?.resume_storage_path?.trim();
+      if (!storagePath || storagePath.includes('\\') || storagePath.includes('://') || storagePath.startsWith('/')) return null;
+      const objectPath = storagePath.replace(/^resumes\//i, '');
+      if (!objectPath || objectPath.split('/').some((part) => !part || part === '.' || part === '..')) return null;
+      const fileName = objectPath.split('/').at(-1) || '';
+      const extension = /\.([a-z0-9]+)$/i.exec(fileName)?.[1]?.toLowerCase();
+      const contentType = extension === 'pdf'
+        ? 'application/pdf'
+        : extension === 'docx' ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : null;
+      if (!contentType) return null;
+      const { data, error } = await getDbClient().storage.from('resumes').download(objectPath);
+      if (error || !data || data.size < 100 || data.size > 5 * 1024 * 1024) return null;
+      const buffer = Buffer.from(await data.arrayBuffer());
+      const isPdf = contentType === 'application/pdf' && buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+      const isDocx = contentType.endsWith('wordprocessingml.document') && buffer.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+      if (!isPdf && !isDocx) return null;
+      return { buffer, fileName: fileName.replace(/[^a-zA-Z0-9._-]/g, '_'), contentType };
     },
     saveConfirmedAnswer: async (confirmation) => {
       assertSupabaseReady();
@@ -119,6 +146,25 @@ function defaultDependencies(): GreenhouseMcpDependencies {
         confidence: 1,
       };
       await upsertAnswerConfirmed(entry);
+    },
+    fetchOtp: async (input) => {
+      assertSupabaseReady();
+      const profile = await getProfile(input.awlId);
+      const candidateEmail = (profile?.company_email || profile?.email || '').trim().toLowerCase();
+      if (!candidateEmail) return { found: false, code: null, reason: 'CANDIDATE_EMAIL_UNAVAILABLE' };
+      const result = await fetchZohoOtpViaApi({
+        candidateEmail,
+        sinceTimestamp: input.sinceTimestamp,
+        timeoutMs: input.timeoutMs ?? 45_000,
+        pollIntervalMs: 3000,
+        companyName: input.companyName,
+        correlationId: input.awlId,
+      });
+      return {
+        found: result.success && Boolean(result.otp),
+        code: result.otp ?? null,
+        ...(result.reasonCode ? { reason: result.reasonCode } : {}),
+      };
     },
   };
 }
@@ -175,6 +221,23 @@ export async function startGreenhouseMcp(options: GreenhouseMcpOptions): Promise
     if (!parsed.success) { response.status(400).json({ error: 'Invalid QA confirmation.' }); return; }
     try { response.status(201).json({ contractVersion: parsed.data.contractVersion, confirmationId: bindings.createQaConfirmation(parsed.data).id }); }
     catch (error) { response.status(409).json({ error: error instanceof Error ? error.message : 'QA confirmation rejected.' }); }
+  });
+  app.post('/coordinator/fetch_otp', requireLocalBearer(options.coordinatorToken), async (request, response) => {
+    const parsed = FetchOtpSchema.safeParse(request.body);
+    if (!parsed.success) { response.status(400).json({ error: 'Invalid OTP request.' }); return; }
+    try {
+      const binding = bindings.get(parsed.data.runId);
+      if (!dependencies.fetchOtp) { response.status(501).json({ error: 'OTP fetching is not configured.' }); return; }
+      const result = await dependencies.fetchOtp({
+        awlId: binding.awlId,
+        companyName: parsed.data.companyName || binding.jobContext.companyName,
+        sinceTimestamp: parsed.data.sinceTimestamp,
+        timeoutMs: parsed.data.timeoutMs,
+      });
+      response.status(200).json({ contractVersion: parsed.data.contractVersion, ...result });
+    } catch (error) {
+      response.status(409).json({ error: error instanceof Error ? error.message : 'OTP lookup rejected.' });
+    }
   });
   app.get('/resources/resume/:token', requireRunBearer(bindings), (request, response) => serveResumeReference(references, request, response, response.locals.authorizedRunId));
   app.post('/mcp', requireRunBearer(bindings), async (request, response) => {

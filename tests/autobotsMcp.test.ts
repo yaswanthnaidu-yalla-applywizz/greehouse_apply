@@ -35,7 +35,7 @@ before(async () => {
           needsInput: Boolean(field.isRequired),
         }));
       },
-      getResumeText: async () => 'resume-fixture',
+      getResumeFile: async () => ({ buffer: Buffer.from('%PDF-fixture-bytes'), fileName: 'candidate-fixture.pdf', contentType: 'application/pdf' }),
       saveConfirmedAnswer: async () => { qaWrites += 1; },
     },
   });
@@ -180,9 +180,13 @@ test('resume references are authenticated, run-scoped, and single-use', async ()
   const result = await client.callTool({ name: 'resume_reference', arguments: { contractVersion: 1, runId } });
   const resultText = result.content.find((item) => item.type === 'text');
   if (!resultText || resultText.type !== 'text') throw new Error('Expected a text result from resume_reference.');
-  const reference = z.object({ available: z.boolean(), uri: z.string().url() }).parse(JSON.parse(resultText.text));
+  const reference = z.object({ available: z.boolean(), uri: z.string().url(), fileName: z.string(), contentType: z.string(), byteLength: z.number() }).parse(JSON.parse(resultText.text));
+  assert.equal(reference.fileName, 'candidate-fixture.pdf');
+  assert.equal(reference.contentType, 'application/pdf');
   const authorized = await fetch(reference.uri, { headers: { Authorization: `Bearer ${modelToken}`, Origin: server.url } });
-  assert.equal(await authorized.text(), 'resume-fixture');
+  assert.equal(authorized.headers.get('content-type'), 'application/pdf');
+  assert.equal(authorized.headers.get('content-disposition'), 'attachment; filename="candidate-fixture.pdf"');
+  assert.deepEqual(Buffer.from(await authorized.arrayBuffer()), Buffer.from('%PDF-fixture-bytes'));
   const crossRun = await fetch(reference.uri, { headers: { Authorization: `Bearer ${otherModelToken}`, Origin: server.url } });
   assert.equal(crossRun.status, 404);
   const repeated = await fetch(reference.uri, { headers: { Authorization: `Bearer ${modelToken}`, Origin: server.url } });

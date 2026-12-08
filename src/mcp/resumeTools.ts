@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { RunBindings } from './runBindings.js';
 import type { GreenhouseMcpDependencies } from './server.js';
 
-export type ResumeReferences = Map<string, { runId: string; text: string; expiresAt: number }>;
+export type ResumeReferences = Map<string, { runId: string; file: Buffer; fileName: string; contentType: string; expiresAt: number }>;
 
 export async function readResumeCacheBeforeParse<T>(
   awlId: string,
@@ -19,17 +19,20 @@ export async function readResumeCacheBeforeParse<T>(
 
 export function registerResumeTool(server: McpServer, bindings: RunBindings, dependencies: GreenhouseMcpDependencies, references: ResumeReferences, baseUrl: () => string, authorizedRunId: string): void {
   server.registerTool('resume_reference', {
-    description: 'Create a short-lived run-scoped reference to the bound candidate resume.',
+    description: 'Create a short-lived, one-use reference to the bound candidate resume file from trusted storage.',
     inputSchema: z.object({ contractVersion: z.literal(1), runId: z.string().uuid() }).strict(),
   }, async ({ contractVersion, runId }) => {
     if (runId !== authorizedRunId) throw new Error('Model token is scoped to a different run.');
     const binding = bindings.get(runId);
-    const text = await dependencies.getResumeText(binding.awlId);
-    if (!text) return { content: [{ type: 'text', text: JSON.stringify({ contractVersion, available: false }) }] };
+    const file = await dependencies.getResumeFile(binding.awlId);
+    if (!file || file.buffer.length > 5 * 1024 * 1024) return { content: [{ type: 'text', text: JSON.stringify({ contractVersion, available: false }) }] };
     const token = randomBytes(24).toString('base64url');
     const expiresAt = Date.now() + 60_000;
-    references.set(token, { runId, text, expiresAt });
-    return { content: [{ type: 'text', text: JSON.stringify({ contractVersion, available: true, uri: `${baseUrl()}/resources/resume/${token}`, expiresAt: new Date(expiresAt).toISOString() }) }] };
+    for (const [referenceToken, reference] of references) {
+      if (reference.expiresAt <= Date.now()) references.delete(referenceToken);
+    }
+    references.set(token, { runId, file: file.buffer, fileName: file.fileName, contentType: file.contentType, expiresAt });
+    return { content: [{ type: 'text', text: JSON.stringify({ contractVersion, available: true, uri: `${baseUrl()}/resources/resume/${token}`, fileName: file.fileName, contentType: file.contentType, byteLength: file.buffer.length, expiresAt: new Date(expiresAt).toISOString() }) }] };
   });
 }
 
@@ -38,6 +41,13 @@ export function serveResumeReference(references: ResumeReferences, request: Requ
   if (typeof token !== 'string') { response.status(404).json({ error: 'Resume reference expired or unavailable.' }); return; }
   const reference = references.get(token);
   if (!reference || reference.runId !== authorizedRunId || reference.expiresAt < Date.now()) { response.status(404).json({ error: 'Resume reference expired or unavailable.' }); return; }
-  response.type('text/plain').send(reference.text);
+  response.status(200)
+    .set({
+      'Content-Type': reference.contentType,
+      'Content-Length': String(reference.file.length),
+      'Content-Disposition': `attachment; filename="${reference.fileName}"`,
+      'Cache-Control': 'no-store',
+    })
+    .send(reference.file);
   references.delete(token);
 }
