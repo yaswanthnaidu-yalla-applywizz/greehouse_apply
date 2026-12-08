@@ -202,6 +202,7 @@ export async function startGreenhouseMcp(options: GreenhouseMcpOptions): Promise
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
   app.get('/health', (_request, response) => { response.status(200).json({ ok: true }); });
+  app.get('/api/health', (_request, response) => { response.status(200).json({ ok: true }); });
   app.post('/coordinator/bind_run', requireLocalBearer(options.coordinatorToken), async (request, response) => {
     const parsed = BindingSchema.safeParse(request.body);
     if (!parsed.success) { response.status(400).json({ error: 'Invalid run binding.' }); return; }
