@@ -218,3 +218,13 @@ test('QA persistence requires a trusted single-use confirmation', async () => {
   assert.equal(qaWrites, 1);
 });
 
+test('health endpoint responds and non-loopback requires explicit publicBaseUrl', async () => {
+  const health = await fetch(`${server.url}/health`);
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { ok: true });
+  await assert.rejects(
+    () => startGreenhouseMcp({ host: '0.0.0.0', port: 0, coordinatorToken, allowNonLoopback: true }),
+    /publicBaseUrl is required/,
+  );
+});
+

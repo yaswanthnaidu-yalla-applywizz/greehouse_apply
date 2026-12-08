@@ -173,6 +173,8 @@ export type GreenhouseMcpOptions = {
   host?: string;
   port?: number;
   coordinatorToken: string;
+  allowNonLoopback?: boolean;
+  publicBaseUrl?: string;
   dependencies?: GreenhouseMcpDependencies;
 };
 export type GreenhouseMcpHandle = { url: string; close: () => Promise<void> };
@@ -180,8 +182,18 @@ export type GreenhouseMcpHandle = { url: string; close: () => Promise<void> };
 export async function startGreenhouseMcp(options: GreenhouseMcpOptions): Promise<GreenhouseMcpHandle> {
   const host = options.host || '127.0.0.1';
   const port = options.port ?? 3210;
-  if (!isLoopbackHostname(host)) throw new Error('Greenhouse MCP must bind to a loopback address.');
+  if (!options.allowNonLoopback && !isLoopbackHostname(host)) throw new Error('Greenhouse MCP must bind to a loopback address.');
+  if (options.allowNonLoopback && !isLoopbackHostname(host) && !options.publicBaseUrl) {
+    throw new Error('publicBaseUrl is required when binding to a non-loopback address.');
+  }
   if (!options.coordinatorToken) throw new Error('Coordinator bearer token is required.');
+  const normalizedPublicBaseUrl = options.publicBaseUrl ? (() => {
+    const parsed = new URL(options.publicBaseUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('publicBaseUrl must use http or https.');
+    }
+    return parsed.origin;
+  })() : '';
   const bindings = new RunBindings();
   const dependencies = options.dependencies || defaultDependencies();
   const references: ResumeReferences = new Map();
@@ -189,6 +201,7 @@ export async function startGreenhouseMcp(options: GreenhouseMcpOptions): Promise
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
+  app.get('/health', (_request, response) => { response.status(200).json({ ok: true }); });
   app.post('/coordinator/bind_run', requireLocalBearer(options.coordinatorToken), async (request, response) => {
     const parsed = BindingSchema.safeParse(request.body);
     if (!parsed.success) { response.status(400).json({ error: 'Invalid run binding.' }); return; }
@@ -258,7 +271,7 @@ export async function startGreenhouseMcp(options: GreenhouseMcpOptions): Promise
   const address = httpServer.address();
   if (!address || typeof address === 'string') { await new Promise<void>((resolve) => httpServer.close(() => resolve())); throw new Error('Greenhouse MCP listener did not bind a TCP port.'); }
   const urlHost = host.includes(':') ? `[${host}]` : host;
-  publicUrl = `http://${urlHost}:${address.port}`;
+  publicUrl = normalizedPublicBaseUrl || `http://${urlHost}:${address.port}`;
   return { url: publicUrl, close: () => new Promise<void>((resolve, reject) => httpServer.close((error) => error ? reject(error) : resolve())) };
 }
 
