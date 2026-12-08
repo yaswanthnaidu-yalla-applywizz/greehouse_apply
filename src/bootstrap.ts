@@ -3,3 +3,5 @@ if (process.env.AUTOBOTS_MCP_ONLY === 'true') {
 } else {
   await import('./server/index.js');
 }
+
+export {};
