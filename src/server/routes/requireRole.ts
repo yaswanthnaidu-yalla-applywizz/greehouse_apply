@@ -15,14 +15,10 @@ export type AppRole = 'admin' | 'manager' | 'operator' | 'dev';
 
 const SUPABASE_AUTH_ROLES = new Set(['authenticated', 'anon', 'service_role']);
 
-function authGuardBypassed(req: AuthenticatedRequest): boolean {
-  if (req.headers['x-test-bypass'] === 'true') {
-    return process.env.NODE_ENV === 'test';
-  }
+function authGuardBypassed(): boolean {
   return (
-    !isSupabaseConfigured() ||
     process.env.NODE_ENV === 'test' ||
-    process.argv.some((arg) => arg.toLowerCase().includes('test'))
+    (process.env.NODE_ENV !== 'production' && !isSupabaseConfigured())
   );
 }
 
@@ -118,7 +114,7 @@ export function requireRole(...allowedRoles: string[]) {
   );
 
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
-    if (authGuardBypassed(req)) {
+    if (authGuardBypassed()) {
       next();
       return;
     }
@@ -168,7 +164,7 @@ export function requireOperatorDashboardAccess(
   res: Response,
   next: NextFunction
 ): void {
-  if (authGuardBypassed(req)) {
+  if (authGuardBypassed()) {
     next();
     return;
   }

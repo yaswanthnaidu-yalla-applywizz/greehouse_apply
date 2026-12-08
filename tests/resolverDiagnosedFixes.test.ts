@@ -7,7 +7,7 @@ import {
   resolvePreTierField,
   AnswerResolver,
 } from '../src/resolver/answerResolver.js';
-import { resolveTier1, resolveFromPayloadStructured } from '../src/resolver/tier1Supabase.js';
+import { resolveTier1, resolveFromPayloadStructured, resolveStandardProfileAttribute } from '../src/resolver/tier1Supabase.js';
 import { resolveTier2 } from '../src/resolver/tier2ResumeParse.js';
 import { resolveTier3 } from '../src/resolver/tier3FuzzyMatch.js';
 import {
@@ -190,6 +190,28 @@ async function run(): Promise<void> {
     null,
     'Tier 1 does not infer India from a candidate ID'
   );
+  const nameProfile: ProfileRow = {
+    applywizz_id: 'AWL-TEST',
+    client_name: 'Do Not Split This',
+    first_name: 'ProfileGiven',
+    last_name: 'ProfileFamily',
+  };
+  const firstNameField = makeField({ fieldId: '_systemfield_first_name', name: 'first_name', label: 'First Name' });
+  const lastNameField = makeField({ fieldId: '_systemfield_last_name', name: 'last_name', label: 'Last Name' });
+  const nameResolution = { mode: 'evaluation' as const, readExactQaAnswer: async () => null };
+  const firstNameResolution = await resolveTier1('AWL-TEST', firstNameField, nameProfile, nameResolution);
+  const lastNameResolution = await resolveTier1('AWL-TEST', lastNameField, nameProfile, nameResolution);
+  assertEqual(firstNameResolution?.value || null, 'ProfileGiven', 'Tier 1 maps first name from its distinct profile column');
+  assertEqual(firstNameResolution?.provenance?.evidenceKind || null, 'candidate_profile', 'first-name provenance identifies candidate profile evidence');
+  assertEqual(firstNameResolution?.provenance?.evidenceKey || null, 'first_name', 'first-name provenance identifies its exact profile column');
+  assertEqual(lastNameResolution?.value || null, 'ProfileFamily', 'Tier 1 maps last name from its distinct profile column');
+  assertEqual(lastNameResolution?.provenance?.evidenceKind || null, 'candidate_profile', 'last-name provenance identifies candidate profile evidence');
+  assertEqual(lastNameResolution?.provenance?.evidenceKey || null, 'last_name', 'last-name provenance identifies its exact profile column');
+  const nameProfileWithoutComponents = { ...nameProfile, first_name: null, last_name: null };
+  assertEqual(resolveStandardProfileAttribute(firstNameField, nameProfileWithoutComponents), null,
+    'missing first_name stays unresolved instead of splitting client_name');
+  assertEqual(resolveStandardProfileAttribute(lastNameField, nameProfileWithoutComponents), null,
+    'missing last_name stays unresolved instead of splitting client_name');
   const phoneField = makeField({
     fieldId: 'phone',
     name: 'phone',

@@ -319,6 +319,24 @@ const envSchema = z.object({
 
   /** Shared secret for inter-service internal worker routes (/api/internal/*) */
   INTERNAL_API_SECRET: z.string().optional(),
+
+  /** CapSolver API key. Feature is inert when empty. */
+  CAPSOLVER_API_KEY: z.string().optional(),
+
+  /** Global rollout switch. Accepts only the literal string "true" as enabled. */
+  CAPSOLVER_ENABLED: z.string().optional().default('false'),
+
+  /** CapSolver API base URL. */
+  CAPSOLVER_API_BASE: z.string().default('https://api.capsolver.com'),
+
+  /** Attempts per submission run. Keep at 1. */
+  CAPSOLVER_MAX_ATTEMPTS: z.coerce.number().int().positive().default(1),
+
+  /** Total solve budget in milliseconds. */
+  CAPSOLVER_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
+
+  /** Poll interval in milliseconds. */
+  CAPSOLVER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(3_000),
 });
 
 /**
@@ -429,6 +447,8 @@ export const config = {
   ACTIVE_LLM_API_KEY: resolveLlmApiKey(rawEnv),
   /** Active Azure / Microsoft 365 Tenant ID */
   ACTIVE_AZURE_TENANT_ID: (rawEnv.AZURE_TENANT_ID || rawEnv.MS365_TENANT_ID || '').trim(),
+  CAPSOLVER_ENABLED:
+    (getEnvValue('CAPSOLVER_ENABLED') || rawEnv.CAPSOLVER_ENABLED || 'false').trim().toLowerCase() === 'true',
 } as const;
 
 /**

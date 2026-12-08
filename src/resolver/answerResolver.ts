@@ -204,8 +204,8 @@ export function alignResolvedChoice(
     };
   }
   const isUrlField =
-    (field.metadata as any)?.inputType === 'url' ||
-    (field as any).type === 'url' ||
+    field.metadata?.inputType === 'url' ||
+    field.type === 'url' ||
     /\b(?:url|website|portfolio|linkedin|github)\b/i.test(`${field.label} ${field.name} ${field.fieldId}`);
   const isLinkedInField = /\blinkedin\b/i.test(`${field.label} ${field.name} ${field.fieldId}`);
   if (
@@ -297,8 +297,23 @@ export function alignResolvedChoice(
 }
 
 /** Applies the production Tier 5 choice and corporate-policy finalization. */
-export function mergeTier5ResolvedField(field: ScannedField, resolved: ResolvedField): ResolvedField {
-  const aligned = enforceCorporatePolicy(field, alignResolvedChoice(field, resolved, getEffectiveFieldOptions(field)));
+export function mergeTier5ResolvedField(field: ScannedField, resolved: ResolvedField, profile?: ProfileRow | null): ResolvedField {
+  let aligned = alignResolvedChoice(field, resolved, getEffectiveFieldOptions(field));
+  const isRequired = Boolean(field.isRequired || field.required);
+  const isUrl = field.metadata?.inputType === 'url' || field.type === 'url' || /\b(?:url|website|portfolio|linkedin|github)\b/i.test(`${field.label} ${field.name}`);
+  if (isUrl && isRequired && (!aligned.value || aligned.source === 'unresolved' || /^(?:https?:\/\/(?:www\.)?)?(?:n\/?a|none|null|not applicable)$/i.test(aligned.value.trim())) && profile) {
+    const fallbackUrl = profile.website_url || profile.github_url || profile.linkedin_url;
+    if (fallbackUrl) {
+      aligned = {
+        ...aligned,
+        value: fallbackUrl,
+        source: 'supabase',
+        resolvedByTier: 1,
+        confidence: 0.95,
+      };
+    }
+  }
+  aligned = enforceCorporatePolicy(field, aligned, profile);
   if (field.metadata) aligned.metadata = { ...field.metadata, ...aligned.metadata };
   if (field.options) aligned.options = field.options;
   if (field.optionsComplete !== undefined) aligned.optionsComplete = field.optionsComplete;
@@ -655,11 +670,12 @@ export class AnswerResolver {
       jobContext?: { companyName: string; jobTitle: string };
     }
   ): Promise<ResolvedField> {
-    const isRequired = Boolean(field.isRequired || (field as any).required || (field as any).is_required);
+    const isRequired = Boolean(field.isRequired || field.required || field.is_required);
     if (!isRequired && !isAttachmentObligation(field)) return this.blankOptionalField(field);
     const resolved = await this.resolveFieldRaw(applywizzId, field, context);
     const aligned = alignResolvedChoice(field, resolved, getEffectiveFieldOptions(field));
-    return enforceCorporatePolicy(field, aligned);
+    const profile = context?.profile !== undefined ? context.profile : await getProfile(applywizzId);
+    return enforceCorporatePolicy(field, aligned, profile);
   }
 
   private blankOptionalField(field: ScannedField): ResolvedField {
@@ -691,7 +707,7 @@ export class AnswerResolver {
   ): Promise<ResolvedField> {
     const profile = context?.profile || (await getProfile(applywizzId));
     const jobContext = context?.jobContext || { companyName: 'Company', jobTitle: 'Position' };
-    const isRequired = Boolean(field.isRequired || (field as any).required || (field as any).is_required);
+    const isRequired = Boolean(field.isRequired || field.required || field.is_required);
     const resolutionField = field.optionsComplete === false ? { ...field, options: undefined } : field;
 
     const ashbySystem = resolveAshbySystemField(field, profile, isRequired);
@@ -798,7 +814,7 @@ export class AnswerResolver {
     // ------------------------------------------------------------------------
     // Tier 3: Semantic Search (vector embedding match against candidate_qa_bank)
     // ------------------------------------------------------------------------
-    const allowEmbedding = (context as any)?.execution?.mode !== 'shadow';
+    const allowEmbedding = (context as any)?.execution?.mode !== 'shadow' && (context as any)?.execution?.mode !== 'evaluation';
     const semanticMatch = allowEmbedding
       ? await findSemanticMatch(
           field.label,
@@ -905,7 +921,7 @@ export class AnswerResolver {
 
   private unresolvedField(field: ScannedField): ResolvedField {
     const options = getFieldOptions(field);
-    const corporateDefaultHint = (field as any).corporateDefaultHint;
+    const corporateDefaultHint = field.corporateDefaultHint;
     return {
       fieldId: field.fieldId,
       name: field.name,
@@ -955,7 +971,7 @@ export class AnswerResolver {
     const profile = context.execution?.mode === 'evaluation'
       ? context.profile!
       : context.profile || (await getProfile(applywizzId));
-    const isRequired = Boolean(field.isRequired || (field as any).required || (field as any).is_required);
+    const isRequired = Boolean(field.isRequired || field.required || field.is_required);
     const resolutionField = field.optionsComplete === false ? { ...field, options: undefined } : field;
     const intent = field.intent || classifyFieldIntent(field);
 
@@ -1089,7 +1105,7 @@ export class AnswerResolver {
     // ------------------------------------------------------------------------
     // Tier 3: Semantic Search (vector embedding match against candidate_qa_bank)
     // ------------------------------------------------------------------------
-    const allowEmbedding = context.execution?.mode !== 'shadow';
+    const allowEmbedding = context.execution?.mode !== 'shadow' && context.execution?.mode !== 'evaluation';
     const semanticMatch = allowEmbedding
       ? await findSemanticMatch(
           field.label,
@@ -1173,6 +1189,34 @@ export class AnswerResolver {
     return this.unresolvedField(field);
   }
 
+  private async resolveKnownOptionalField(
+    applywizzId: string,
+    field: ScannedField,
+    context: { profile: ProfileRow | null; parsedResume: ResumeParsedRow | null; qaEntries: QABankRow[]; execution: ResolutionExecution }
+  ): Promise<ResolvedField> {
+    const resolutionField = field.optionsComplete === false ? { ...field, options: undefined } : field;
+    const execution: ResolutionExecution = {
+      ...context.execution,
+      mode: 'autobots',
+      readExactQaAnswer: context.execution.readExactQaAnswer || (async (candidateId, fingerprint) => {
+        if (candidateId !== applywizzId) return null;
+        const answer = context.qaEntries.find((entry) => entry.question_fingerprint === fingerprint);
+        return answer ? { value: answer.value, confidence: answer.confidence } : null;
+      }),
+    };
+    const tier1 = await resolveTier1(applywizzId, resolutionField, context.profile, execution);
+    if (tier1 && tier1.source === 'supabase' && tier1.resolvedByTier === 1) {
+      const aligned = alignResolvedChoice(field, tier1, getEffectiveFieldOptions(field));
+      if (aligned.value.trim()) return aligned;
+    }
+    const tier2 = await resolveTier2(applywizzId, resolutionField, context.parsedResume);
+    if (tier2) {
+      const aligned = alignResolvedChoice(field, tier2, getEffectiveFieldOptions(field));
+      if (aligned.value.trim()) return aligned;
+    }
+    return this.blankOptionalField(field);
+  }
+
   public async resolveFormFields(
     applywizzId: string,
     fields: ScannedField[],
@@ -1193,18 +1237,20 @@ export class AnswerResolver {
 
     const profile = evidence?.profile !== undefined ? evidence.profile : await getProfile(applywizzId);
     const hasRequiredFields = fields.some(
-      (field) => Boolean(field.isRequired || (field as any).required || (field as any).is_required) || isAttachmentObligation(field)
+      (field) => Boolean(field.isRequired || field.required || field.is_required) || isAttachmentObligation(field)
     );
+    const hasKnownOnlyOptional = execution.optionalPolicy === 'known-only' && fields.some((field) => !Boolean(field.isRequired || field.required || field.is_required) && !isAttachmentObligation(field));
+    const needsCandidateEvidence = hasRequiredFields || hasKnownOnlyOptional;
     const parsedResume =
       evidence?.parsedResume !== undefined
         ? evidence.parsedResume
-        : hasRequiredFields
+        : needsCandidateEvidence
         ? await getOrParseResume(applywizzId)
         : null;
     const qaEntries =
       evidence?.qaEntries !== undefined
         ? evidence.qaEntries
-        : hasRequiredFields
+        : needsCandidateEvidence
         ? await findAnswersByCandidate(applywizzId)
         : [];
 
@@ -1226,9 +1272,11 @@ export class AnswerResolver {
     };
 
     for (const field of fields) {
-      const isRequired = Boolean(field.isRequired || (field as any).required || (field as any).is_required);
+      const isRequired = Boolean(field.isRequired || field.required || field.is_required);
       if (!isRequired && !isAttachmentObligation(field)) {
-        resolvedFields.push(this.blankOptionalField(field));
+        resolvedFields.push(execution.optionalPolicy === 'known-only'
+          ? await this.resolveKnownOptionalField(applywizzId, field, { profile, parsedResume, qaEntries, execution })
+          : this.blankOptionalField(field));
         continue;
       }
 
@@ -1269,7 +1317,7 @@ export class AnswerResolver {
       }
     }
 
-    if (execution.mode === 'live' && tier5Pending.length > 0 && profile) {
+    if ((execution.mode === 'live' || execution.mode === 'autobots') && tier5Pending.length > 0 && profile) {
       const resumeText = parsedResume?.raw_text || '';
       const jobDescription = '';
       const effectiveJobContext = {
@@ -1285,14 +1333,9 @@ export class AnswerResolver {
         const chunkSlots = tier5Slots.slice(offset, offset + TIER5_BATCH_CHUNK_SIZE);
         if (chunkFields.length === 0) continue;
 
-        const batchResults = await resolveTier5Batch(
-          applywizzId,
-          chunkFields,
-          profile,
-          effectiveJobContext,
-          resumeText,
-          jobDescription
-        );
+        const batchResults = execution.resolveRequiredTier5
+          ? await execution.resolveRequiredTier5({ applywizzId, fields: chunkFields, profile, jobContext: effectiveJobContext, resumeText, jobDescription })
+          : await resolveTier5Batch(applywizzId, chunkFields, profile, effectiveJobContext, resumeText, jobDescription);
 
         for (let i = 0; i < chunkFields.length; i++) {
           const tier5 = batchResults[i];
@@ -1317,7 +1360,7 @@ export class AnswerResolver {
       const field = fields[i];
       let resolved = resolvedFields[i];
       if (resolved) {
-        if (resolved.isRequired || isAttachmentObligation(field)) resolved = enforceCorporatePolicy(field, resolved);
+        if (resolved.isRequired || isAttachmentObligation(field)) resolved = enforceCorporatePolicy(field, resolved, profile);
         if (field.metadata) resolved.metadata = { ...field.metadata, ...resolved.metadata };
         if (field.options) resolved.options = field.options;
         if (field.optionsComplete !== undefined) {
@@ -1337,7 +1380,7 @@ export class AnswerResolver {
   ): Promise<CandidateJobApplication> {
     const profile = await getProfile(applywizzId);
     const hasRequiredFields =
-      template.fields?.some((field) => Boolean(field.isRequired || (field as any).required || (field as any).is_required)) ?? false;
+      template.fields?.some((field) => Boolean(field.isRequired || field.required || field.is_required)) ?? false;
     const parsedResume = hasRequiredFields ? await getOrParseResume(applywizzId) : null;
     const qaEntries = hasRequiredFields ? await findAnswersByCandidate(applywizzId) : [];
 
@@ -1375,7 +1418,7 @@ export class AnswerResolver {
     const tier5Slots: number[] = [];
 
     for (const field of template.fields) {
-      if (!Boolean(field.isRequired || (field as any).required || (field as any).is_required) && !isAttachmentObligation(field)) {
+      if (!Boolean(field.isRequired || field.required || field.is_required) && !isAttachmentObligation(field)) {
         resolvedFields.push(this.blankOptionalField(field));
         continue;
       }
@@ -1431,7 +1474,7 @@ export class AnswerResolver {
       const field = template.fields[i];
       let resolved = resolvedFields[i];
       if (resolved) {
-        if (resolved.isRequired || isAttachmentObligation(field)) resolved = enforceCorporatePolicy(field, resolved);
+        if (resolved.isRequired || isAttachmentObligation(field)) resolved = enforceCorporatePolicy(field, resolved, profile);
         if (field.metadata) resolved.metadata = { ...field.metadata, ...resolved.metadata };
         if (field.options) resolved.options = field.options;
         if (field.optionsComplete !== undefined) {
@@ -1581,7 +1624,7 @@ export class AnswerResolver {
             const scannedField = template.fields[index];
             const field = {
               ...scannedField,
-              isRequired: Boolean(scannedField.isRequired || (scannedField as any).required || (scannedField as any).is_required),
+              isRequired: Boolean(scannedField.isRequired || scannedField.required || scannedField.is_required),
             };
             const original = app.resolvedFields[index];
             const creative = classifyTier5Question(field) === 'creative';
@@ -1987,7 +2030,7 @@ export async function resolveFields(
 ): Promise<{ resolvedFields: ResolvedField[]; telemetry: ResolutionTelemetry }> {
   const resolver = new AnswerResolver();
   const profile = await getProfile(applywizzId);
-  const hasRequiredFields = fields.some((field) => Boolean(field.isRequired || (field as any).required || (field as any).is_required));
+  const hasRequiredFields = fields.some((field) => Boolean(field.isRequired || field.required || field.is_required));
   const parsedResume = hasRequiredFields ? await getOrParseResume(applywizzId) : null;
   const qaEntries = hasRequiredFields ? await findAnswersByCandidate(applywizzId) : [];
 

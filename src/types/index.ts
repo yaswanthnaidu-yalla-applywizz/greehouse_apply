@@ -23,7 +23,8 @@ export type ScannedFieldType =
   | 'radio'
   | 'checkbox'
   | 'file'
-  | 'location_autocomplete';
+  | 'location_autocomplete'
+  | 'url';
 
 export type FieldClassification = 'answerable' | 'system_field' | 'system_widget';
 export type FieldFamily =
@@ -91,6 +92,9 @@ export interface ScannedField {
   label: string;
   /** Whether the field is mandatory for submission */
   isRequired: boolean;
+  required?: boolean;
+  is_required?: boolean;
+  corporateDefaultHint?: string;
   /** Extracted option labels/values for dropdown (select) and radio button groups */
   options?: string[];
   /** Whether the option list is exhaustive; false means the live control must validate the answer. */
@@ -294,9 +298,11 @@ export interface IngestFilterReport {
  * - 'unresolved': Could not be resolved by any tier.
  */
 export interface ResolutionExecution {
-  mode?: 'live' | 'dry-run' | 'shadow' | 'evaluation';
+  mode?: 'live' | 'dry-run' | 'shadow' | 'evaluation' | 'autobots';
+  optionalPolicy?: 'known-only';
   recordDecision?: (decision: any) => void;
   readExactQaAnswer?: (applywizzId: string, fingerprint: string) => Promise<{ value: string; confidence?: number } | null>;
+  resolveRequiredTier5?: (input: { applywizzId: string; fields: ScannedField[]; profile: import('../db/profiles.js').ProfileRow; jobContext: { companyName: string; jobTitle: string; jobUrl?: string; role?: string }; resumeText: string; jobDescription: string }) => Promise<ResolvedField[]>;
   semanticSearchAdapters?: SemanticSearchAdapters;
 }
 

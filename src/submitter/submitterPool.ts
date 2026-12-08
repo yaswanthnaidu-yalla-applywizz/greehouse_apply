@@ -24,6 +24,10 @@ import { config } from '../config/env.js';
 import { browserManager } from './browserManager.js';
 import { getRetryReason, isAutomaticRetryAllowed } from './submissionRetry.js';
 import { extractTenantKey, tenantRateLimiter } from './tenantRateLimiter.js';
+import {
+  recoverApplicationAfterInterruption,
+  type InterruptionRecoveryOutcome,
+} from '../db/applicationRecovery.js';
 
 const log = createLogger('Submitter Pool');
 
@@ -35,6 +39,7 @@ export interface SubmitterPoolOptions {
   submitAshbyFn?: (application: ApplicationRow, options: { headless?: boolean }) => Promise<LiveSubmitResult>;
   submitLeverFn?: (application: ApplicationRow, options: { headless?: boolean; updateStatusFn?: SubmitterPoolOptions['updateStatusFn'] }) => Promise<LiveSubmitResult>;
   requeueFn?: typeof requeueApplicationForRetry;
+  recoverForShutdownFn?: (id: string) => Promise<InterruptionRecoveryOutcome>;
   launchFailureCooldownMs?: number;
   poolSize?: number;
 }
@@ -53,6 +58,7 @@ export class SubmitterPool {
   private readonly submitAshbyFn: (application: ApplicationRow, options: { headless?: boolean }) => Promise<LiveSubmitResult>;
   private readonly submitLeverFn: (application: ApplicationRow, options: { headless?: boolean; updateStatusFn?: SubmitterPoolOptions['updateStatusFn'] }) => Promise<LiveSubmitResult>;
   private readonly requeueFn: typeof requeueApplicationForRetry;
+  private readonly recoverForShutdownFn: (id: string) => Promise<InterruptionRecoveryOutcome>;
   private readonly poolSize: number;
   private readonly launchFailureCooldownMs: number;
   private launchFailureCooldownUntil = 0;
@@ -65,6 +71,9 @@ export class SubmitterPool {
   private isStopping = false;
   private heartbeatInterval: NodeJS.Timeout | null = null;
   private signalHandlerAttached = false;
+  private stopPromise: Promise<void> | null = null;
+  private workerSupervisorTasks: Array<Promise<void> | undefined> = [];
+  private dispatchTask: Promise<void> | null = null;
 
   constructor(options: SubmitterPoolOptions = {}) {
     this.pollIntervalMs = options.pollIntervalMs ?? 2000;
@@ -74,6 +83,7 @@ export class SubmitterPool {
     this.submitAshbyFn = options.submitAshbyFn ?? submitAshbyApplication;
     this.submitLeverFn = options.submitLeverFn ?? submitLeverApplication;
     this.requeueFn = options.requeueFn ?? requeueApplicationForRetry;
+    this.recoverForShutdownFn = options.recoverForShutdownFn ?? recoverApplicationAfterInterruption;
     this.launchFailureCooldownMs = options.launchFailureCooldownMs ?? 30000;
     const poolSize = options.poolSize ?? parseInt(config.SUBMISSION_POOL_SIZE ?? '3', 10);
     this.poolSize = Number.isInteger(poolSize) && poolSize > 0 ? Math.min(poolSize, 6) : 3;
@@ -120,11 +130,11 @@ export class SubmitterPool {
       const delayMs = index * 1500;
       setTimeout(() => {
         if (this.isRunning) {
-          void this.startWorkerSupervisor(index);
+          this.workerSupervisorTasks[index] = this.startWorkerSupervisor(index);
         }
       }, delayMs);
     }
-    void this.dispatchQueue();
+    this.dispatchTask = this.dispatchQueue();
 
     void this.writeHeartbeat('running');
     if (this.heartbeatInterval) {
@@ -140,7 +150,9 @@ export class SubmitterPool {
       const onSignal = async (sig: string) => {
         try {
           await this.handleShutdownSignal(sig);
-        } catch {}
+        } catch (sigErr: unknown) {
+          log.error(`[Submitter Pool] Error handling shutdown signal ${sig}:`, sigErr instanceof Error ? sigErr.message : String(sigErr));
+        }
       };
       process.once('SIGTERM', () => void onSignal('SIGTERM'));
       process.once('SIGINT', () => void onSignal('SIGINT'));
@@ -152,7 +164,15 @@ export class SubmitterPool {
     await this.stop();
   }
 
-  public async stop(): Promise<void> {
+  public stop(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
+    this.stopPromise = this.stopInternal().finally(() => {
+      this.stopPromise = null;
+    });
+    return this.stopPromise;
+  }
+
+  private async stopInternal(): Promise<void> {
     if (this.heartbeatInterval) {
       clearInterval(this.heartbeatInterval);
       this.heartbeatInterval = null;
@@ -160,35 +180,31 @@ export class SubmitterPool {
     this.isStopping = true;
     this.isRunning = false;
 
-    // Graceful shutdown state recovery: revert in-flight applications to QUEUED
-    if (this.inFlightApplicationIds.size > 0) {
-      const idsToRevert = Array.from(this.inFlightApplicationIds);
-      log.info(`[Pool] Shutting down: reverting ${idsToRevert.length} in-flight applications to QUEUED...`);
-      for (const id of idsToRevert) {
-        try {
-          if (this.updateStatusFn !== updateStatus) {
-            await this.updateStatusFn(id, 'QUEUED');
-            log.info(`[Pool] Reverted ${id} APPLYING → QUEUED on shutdown via updateStatusFn`);
-          } else if (isSupabaseConfigured()) {
-            const client = getDbClient();
-            const { error } = await client
-              .from('gh_candidate_applications')
-              .update({
-                status: 'QUEUED',
-                updated_at: new Date().toISOString(),
-              })
-              .eq('id', id)
-              .eq('status', 'APPLYING');
+    // Drop assignments not yet picked up by a worker, then wait for active submissions.
+    for (let i = 0; i < this.poolSize; i++) this.lanes[i] = [];
+    await this.dispatchTask;
+    await Promise.all(this.workerSupervisorTasks.filter((task): task is Promise<void> => Boolean(task)));
+    this.dispatchTask = null;
+    this.workerSupervisorTasks = [];
 
-            if (!error) {
-              log.info(`[Pool] Reverted ${id} APPLYING → QUEUED on shutdown`);
-            } else {
-              await this.updateStatusFn(id, 'QUEUED');
-              log.info(`[Pool] Reverted ${id} APPLYING → QUEUED on shutdown via updateStatusFn`);
-            }
+    // Recover each row from its persisted state; never assume APPLYING means submit did not occur.
+    if (this.inFlightApplicationIds.size > 0) {
+      const idsToRecover = Array.from(this.inFlightApplicationIds);
+      log.info(`[Pool] Shutting down: checking ${idsToRecover.length} in-flight applications for safe recovery...`);
+      for (const id of idsToRecover) {
+        try {
+          const outcome = await this.recoverForShutdownFn(id);
+          if (outcome === 'requeued') {
+            log.info(`[Pool] Recovered ${id} APPLYING → QUEUED on shutdown`);
+          } else if (outcome === 'proof_pending') {
+            log.info(`[Pool] Recovered ${id} APPLYING → EMAIL_PROOF_PENDING on shutdown`);
+          } else if (outcome === 'held') {
+            log.warn(`[Pool] Holding ${id} on shutdown because submission evidence needs review`);
+          } else if (outcome === 'unchanged') {
+            log.info(`[Pool] Left ${id} unchanged during shutdown recovery`);
           } else {
-            await this.updateStatusFn(id, 'QUEUED');
-            log.info(`[Pool] Reverted ${id} APPLYING → QUEUED on shutdown via updateStatusFn`);
+            log.warn(`[Pool] Could not safely recover ${id} during shutdown`);
+            continue;
           }
           this.inFlightApplicationIds.delete(id);
         } catch (err: any) {
@@ -198,7 +214,6 @@ export class SubmitterPool {
     }
 
     for (let i = 0; i < this.poolSize; i++) {
-      this.lanes[i] = [];
       this.workerBusy[i] = false;
     }
     this.pendingAssignments = 0;
@@ -273,7 +288,9 @@ export class SubmitterPool {
 
     try {
       await recoverStaleApplyingApplications();
-    } catch {}
+    } catch (recoverErr: unknown) {
+      log.warn('[Submitter Pool] Failed to recover stale applying applications:', recoverErr instanceof Error ? recoverErr.message : String(recoverErr));
+    }
 
     const idleWorkerIndices = this.getIdleWorkerIndices();
     const idleCount = idleWorkerIndices.length;
@@ -289,6 +306,14 @@ export class SubmitterPool {
         }
 
         const appRef = application.id || application.applywizz_id;
+        if (this.isStopping) {
+          // dequeueFn may have atomically changed QUEUED to APPLYING before stop began.
+          // Track that claim so stop() can recover it from persisted evidence.
+          this.inFlightApplicationIds.add(appRef);
+          this.pendingAssignments = this.inFlightApplicationIds.size;
+          break;
+        }
+
         if (this.inFlightApplicationIds.has(appRef)) {
           log.warn(
             `[Queue] Skipping app-${appRef} — already in flight on another worker (duplicate dequeue).`
@@ -413,7 +438,11 @@ export class SubmitterPool {
           );
           const retryReason = getRetryReason(result);
           let finalStatus = 'FAILED';
-          if (isAutomaticRetryAllowed(retryReason)) {
+          const submissionUncertain = Boolean(result.submissionIntentAttempted || result.submitClicked);
+          if (submissionUncertain) {
+            finalStatus = 'APPLYING';
+            log.warn(`[Submitter] Holding app-${applicationId} in APPLYING because its final submit action may have reached the ATS.`);
+          } else if (isAutomaticRetryAllowed(retryReason)) {
             if (retryReason === 'BROWSER_LAUNCH_FAILED' && this.launchFailureCooldownMs > 0) {
               this.launchFailureCooldownUntil = Date.now() + this.launchFailureCooldownMs;
               log.warn(
@@ -442,6 +471,12 @@ export class SubmitterPool {
           }
           await logQueueStatusChange(applicationId, 'APPLYING', finalStatus);
           this.emitFailure(application, failureMessage, result);
+        } else if (result.status === 'CAPTCHA_REQUIRED') {
+          tenantRateLimiter.recordCaptcha(tenantKey);
+          log.warn(
+            `[Submitter] 🧩 Terminal Status → CAPTCHA_REQUIRED (app-${applicationId}) - held for operator re-dispatch`
+          );
+          await logQueueStatusChange(applicationId, 'APPLYING', 'CAPTCHA_REQUIRED');
         } else if (result.status === 'SKIPPED' || result.status === 'FILTERED_OUT') {
           log.info(
             `[Submitter] ⏭️ Terminal Status → ${result.status} (app-${applicationId}) - reason: ${result.errorMessage}`

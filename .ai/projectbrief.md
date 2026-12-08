@@ -22,9 +22,9 @@ Research order: **Lever, SmartRecruiters, ApplyToJob, JazzHR, Rippling, Workable
 - Jobs are not skipped solely because of field count. Required-field resolution and submission safeguards still apply to large forms.
 - Candidate identity source: ApplyWizz API (`https://www.apply-wizz.me/api/get-client-details?applywizz_id=AWL-****`).
 - Deployment: Railway (single service, Docker).
+- Submission-time CAPTCHA solving uses CapSolver behind `CAPSOLVER_ENABLED` + `CAPSOLVER_API_KEY`; it is operational only when both are configured. Unsupported providers still hold as `CAPTCHA_REQUIRED`.
 
 ## Explicit Out of Scope
-- CAPTCHA bypass services or automated challenge solving.
 - ATS expansion implementation before a platform-specific plan is approved and completed.
 - Multi-tenant Supabase RLS on core tables (app-level role dashboards are shipped; event tables use service-role-only RLS).
 

@@ -111,7 +111,8 @@ CREATE TABLE IF NOT EXISTS gh_candidate_applications (
             'OTP_REQUIRED',
             'EMAIL_PROOF_PENDING',
             'SKIPPED',
-            'FILTERED_OUT'
+            'FILTERED_OUT',
+            'CAPTCHA_REQUIRED'
         )),
 
     submission_order INTEGER,                            -- Global FIFO sequence number for daemon queue
@@ -133,6 +134,7 @@ CREATE TABLE IF NOT EXISTS gh_candidate_applications (
     error_message TEXT,                                 -- Populated on FAILED status
     dry_run_screenshot_url TEXT,                        -- Supabase Storage URL of dry-run form screenshot
     submitted_at TIMESTAMPTZ,
+    submission_intent_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ DEFAULT now(),
     updated_at TIMESTAMPTZ DEFAULT now(),
     CONSTRAINT uq_candidate_applications_task_id UNIQUE(task_id),

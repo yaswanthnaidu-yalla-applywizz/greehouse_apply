@@ -24,7 +24,7 @@ export function matchCorporatePolicy(field: ScannedField, profile?: ProfileRow |
   // "employed by" is restricted to past-tense phrasings to avoid matching sponsorship questions
   // like "to be employed by [Company]" which contain the same substring.
   if (
-    /\b(?:interviewed|interviewing)\b.*(?:before|prior|in the past|past \d+|previously|with us|at this company)|history with.*(?:company|organization|firm)|previously (?:employed|worked)|former employee|past employment with|\b(?:have you (?:been|ever been|previously been) employed by|were you (?:ever )?employed by|check if you have previously been employed by)\b/i.test(
+    /\b(?:interviewed|interviewing)\b.*(?:before|prior|in the past|past \d+|previously|with us|at this company)|history with.*(?:company|organization|firm)|previously (?:employed|worked|applied to)|former employee|past employment with|\b(?:have you (?:been|ever been|previously been) employed by|were you (?:ever )?employed by|check if you have previously been employed by)\b/i.test(
       combined
     )
   ) {
@@ -48,7 +48,7 @@ export function matchCorporatePolicy(field: ScannedField, profile?: ProfileRow |
 
   // 1e. Employee Referral & Internal Applicant Screening -> Always "No"
   if (
-    /\b(?:referral from a current employee|referred by a current employee|are you an internal candidate|applying as an internal candidate|currently an employee (?:with|at|of))\b/i.test(
+    /\b(?:referral from a current employee|referred by a current employee|are you an internal candidate|applying as an internal candidate|currently (?:an? (?:\w+\s+)?employee|employed) (?:with|at|of)|are you currently an? [\w\s-]+ employee|are you a current employee (?:with|at|of))\b/i.test(
       combined
     )
   ) {
@@ -151,7 +151,7 @@ export function matchCorporatePolicy(field: ScannedField, profile?: ProfileRow |
 
   // 4c. In-Person / Hybrid Work Attendance Commitment -> Affirmative
   if (
-    /\b(?:work from the office|in-person.*days|hybrid.*work model|able to work in person|meet this in-person requirement|willing and able to work.*(?:onsite|on-site|hybrid))\b/i.test(combined)
+    /\b(?:work from the office|in-person.*days|hybrid.*work model|able to work in person|meet this in-person requirement|willing and able to work.*(?:onsite|on-site|hybrid)|available to work on-site|within a \d+ mile radius.*on-site)\b/i.test(combined)
   ) {
     if (field.type === 'checkbox') {
       return 'true';
@@ -170,20 +170,25 @@ export function matchCorporatePolicy(field: ScannedField, profile?: ProfileRow |
   // 5. Sanctioned Countries & Export Controls
   // Export Administration Regulations (EAR) / ITAR U.S. Person Compliance
   if (
-    /\b(?:u\.?s\.?\s*person.*(?:ear|itar)|ear.*definition.*u\.?s\.?\s*person|export control.*u\.?s\.?\s*person)\b/i.test(combined)
+    /\b(?:u\.?s\.?\s*person.*(?:ear|itar)|ear.*definition.*u\.?s\.?\s*person|export control.*u\.?s\.?\s*person|subject to u\.?s\.?\s*export controls)\b/i.test(combined)
   ) {
     const isNonImmigrant =
       profile?.requires_sponsorship === true ||
       profile?.work_authorization === 'F1' ||
       profile?.work_authorization === 'H1B' ||
+      profile?.work_authorization === 'OPT' ||
+      profile?.work_authorization === 'CPT' ||
       profile?.work_authorization === 'Other';
     const target = isNonImmigrant ? 'No' : 'Yes';
     if (Array.isArray(field.options) && field.options.length > 0) {
       if (isNonImmigrant) {
-        const notPersonOpt = field.options.find((opt) => /\bnot\s+a\s+u\.?s\.?\s*person\b/i.test(opt));
+        const notPersonOpt = field.options.find((opt) => /\bnot\s+a\s+u\.?s\.?\s*person\b|none of the above/i.test(opt));
         if (notPersonOpt) return notPersonOpt;
+      } else if (profile?.work_authorization === 'Green Card') {
+        const gcOpt = field.options.find((opt) => /permanent residen|green card/i.test(opt));
+        if (gcOpt) return gcOpt;
       } else {
-        const personOpt = field.options.find((opt) => /\bi am a u\.?s\.?\s*person\b/i.test(opt));
+        const personOpt = field.options.find((opt) => /\bi am a u\.?s\.?\s*person\b|united states citizen/i.test(opt));
         if (personOpt) return personOpt;
       }
       return matchChoiceOption(target, field.options) || target;
@@ -368,6 +373,152 @@ export function matchCorporatePolicy(field: ScannedField, profile?: ProfileRow |
     return 'Yes';
   }
 
+  // 17. Pre-Employment Drug Screening & Background Check Consent -> Affirmative
+  if (
+    /\b(?:drug screen|drug test|substance screening|willing to submit to a drug|background check|consent to.*background)\b/i.test(
+      combined
+    )
+  ) {
+    if (field.type === 'checkbox') return 'true';
+    return matchChoiceOption('Yes', field.options) || 'Yes';
+  }
+
+  // 18. Age Requirement (18 or older) -> Affirmative
+  if (
+    /\b(?:are you 18|at least 18 years of age|18 years old or older|18 or older)\b/i.test(
+      combined
+    )
+  ) {
+    if (field.type === 'checkbox') return 'true';
+    return matchChoiceOption('Yes', field.options) || 'Yes';
+  }
+
+  // 19. Non-Compete & Prior Restrictive Agreements -> "No"
+  if (
+    /\b(?:currently bound by any agreement that would prevent|prevent you from accepting this role|bound by any non-disclosure or non-compete|conflict of interest with any former employer|post-employment restrictions?)\b/i.test(
+      combined
+    )
+  ) {
+    if (field.type === 'checkbox') return 'false';
+    return matchChoiceOption('No', field.options) || 'No';
+  }
+
+  // 19b. Immediate Legal Eligibility to Begin Employment (from profile)
+  if (/\b(?:legally eligible to begin employment immediately)\b/i.test(combined)) {
+    const isAuthorized =
+      profile?.work_authorization !== 'No' &&
+      (profile as any)?.us_work_authorized !== false;
+    const target = isAuthorized ? 'Yes' : 'No';
+    return matchChoiceOption(target, field.options) || target;
+  }
+
+  // 19c. Prior H-1B Status / Petition Within Preceding 6 Years (from profile)
+  if (/\b(?:held h-?1b status|h-?1b petition approved.*preceding 6 years)\b/i.test(combined)) {
+    const auth = String(profile?.work_authorization || '').toLowerCase();
+    const hasH1b = /\bh-?1b\b/.test(auth);
+    const target = hasH1b ? 'Yes' : 'No';
+    return matchChoiceOption(target, field.options) || target;
+  }
+
+  // 19d. Consideration for Future Opportunities (non-SMS/marketing talent pool consent) -> "Yes"
+  if (
+    /\bconsidered for future opportunities\b/i.test(combined) &&
+    !/\b(?:sms|text message|text messages|whatsapp|mobile messaging|marketing|promotional)\b/i.test(combined)
+  ) {
+    if (field.type === 'checkbox') return 'true';
+    return matchChoiceOption('Yes', field.options) || 'Yes';
+  }
+
+  // 20. Professional References Willingness -> Affirmative
+  if (
+    /\b(?:willing to provide (?:professional )?references|provide professional references|references upon request)\b/i.test(
+      combined
+    )
+  ) {
+    if (field.type === 'textarea' || field.type === 'text') return 'N/A';
+    if (field.type === 'checkbox') return 'true';
+    return matchChoiceOption('Yes', field.options) || 'Yes';
+  }
+
+  // 21. Identity & Work Eligibility Legal Documentation Proof -> Affirmative
+  if (
+    /\b(?:documentation establishing your identity and eligibility|provide legal documentation establishing your identity)\b/i.test(
+      combined
+    )
+  ) {
+    if (field.type === 'checkbox') return 'true';
+    return matchChoiceOption('Yes', field.options) || 'Yes';
+  }
+
+  // 22. Preferred Language -> English
+  if (
+    /\b(?:preferred language|primary language)\b/i.test(combined)
+  ) {
+    return matchChoiceOption('English', field.options) || 'English';
+  }
+
+  // 23. Salary Range & Compensation Fits Expectations -> Affirmative
+  if (
+    /\b(?:within the salary range of this role|salary range that best fits your salary expectations)\b/i.test(
+      combined
+    )
+  ) {
+    if (field.type === 'checkbox') return 'true';
+    if (Array.isArray(field.options) && field.options.length > 0) {
+      const yesMatch = matchChoiceOption('Yes', field.options);
+      if (yesMatch) return yesMatch;
+      // If options are salary brackets, pick median/second bracket if available
+      const midIdx = Math.floor(field.options.length / 2);
+      return field.options[midIdx] || field.options[0];
+    }
+    return 'Yes';
+  }
+
+  // 24. Onsite Cadence & Industry Familiarity
+  if (
+    /\b(?:able to commit to the office cadence|office cadence|experience in the Material Handling industry)\b/i.test(
+      combined
+    )
+  ) {
+    if (field.type === 'checkbox') return 'true';
+    return matchChoiceOption('Yes', field.options) || 'Yes';
+  }
+
+  // 25. ASM EAR Export Administration Regulation Status
+  if (
+    /\b(?:ASM may work with technologies subject to U\.?S\.?\s*export control|U\.?S\.?\s*Export Administration Regulation.*select which option applies)\b/i.test(
+      combined
+    ) &&
+    Array.isArray(field.options) &&
+    field.options.length > 0
+  ) {
+    const isCitizen = profile?.work_authorization === 'US Citizen' || profile?.requires_sponsorship === false && (profile as any)?.us_work_authorized !== false;
+    const isGreenCard = profile?.work_authorization === 'Green Card';
+    if (isCitizen) {
+      const opt = field.options.find((o) => /Citizen or National/i.test(o));
+      if (opt) return opt;
+    } else if (isGreenCard) {
+      const opt = field.options.find((o) => /Permanent Resident/i.test(o));
+      if (opt) return opt;
+    } else {
+      const opt = field.options.find((o) => /Alien Authorized to Work/i.test(o));
+      if (opt) return opt;
+    }
+  }
+
+  // 26. Absence of Specific Certifications (when candidate has none)
+  if (
+    /\b(?:cloud security focused certifications|any.*certifications\? if yes|list.*certifications\? if yes)\b/i.test(
+      combined
+    )
+  ) {
+    if (field.type === 'textarea' || field.type === 'text') {
+      return 'None';
+    }
+    if (field.type === 'checkbox') return 'false';
+    return matchChoiceOption('No', field.options) || 'No';
+  }
+
   return null;
 }
 
@@ -377,9 +528,10 @@ export function matchCorporatePolicy(field: ScannedField, profile?: ProfileRow |
  */
 export function enforceCorporatePolicy(
   field: ScannedField,
-  resolved: ResolvedField
+  resolved: ResolvedField,
+  profile?: ProfileRow | null
 ): ResolvedField {
-  const policyVal = matchCorporatePolicy(field);
+  const policyVal = matchCorporatePolicy(field, profile);
   if (!policyVal) {
     return resolved;
   }

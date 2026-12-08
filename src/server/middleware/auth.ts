@@ -21,8 +21,15 @@ export async function requireAuth(
   res: Response,
   next: NextFunction
 ): Promise<void> {
+  const isSandbox = process.env.SANDBOX === 'true' || process.env.SANDBOX === '1';
+
+  if (process.env.NODE_ENV === 'production' && (isSandbox || !isSupabaseConfigured())) {
+    res.status(503).json({ error: 'Authentication unavailable: production auth is not configured.' });
+    return;
+  }
+
   // Sandbox auto-login bypass
-  if (process.env.SANDBOX === 'true' || process.env.SANDBOX === '1') {
+  if (isSandbox) {
     req.user = {
       email: 'yaswanthnaiduyalla@applywizz.ai',
       role: 'dev',
@@ -31,14 +38,12 @@ export async function requireAuth(
     return;
   }
 
-  // If Supabase is not configured (offline / testing mode) or running test suite, bypass auth
+  // Offline mode is only an auth bypass outside production. Synthetic identities are test-only.
   if (
-    !isSupabaseConfigured() ||
     process.env.NODE_ENV === 'test' ||
-    process.argv.some((arg) => arg.toLowerCase().includes('test')) ||
-    req.headers['x-test-bypass'] === 'true'
+    (process.env.NODE_ENV !== 'production' && !isSupabaseConfigured())
   ) {
-    if (req.headers['x-user-email']) {
+    if (process.env.NODE_ENV === 'test' && req.headers['x-user-email']) {
       const email = String(req.headers['x-user-email']);
       const testRole = req.headers['x-user-role'];
       req.user = {

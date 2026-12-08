@@ -13,6 +13,7 @@ import type {
   VerificationFailureDetails,
 } from '../db/applications/types.js';
 import { updateStatus } from '../db/applications/crud.js';
+import { clickWithPersistedSubmissionIntent, recordSubmissionIntent } from '../db/applicationRecovery.js';
 import { getProfile } from '../db/profiles.js';
 import { getDbClient, isSupabaseConfigured } from '../db/client.js';
 import {
@@ -20,6 +21,7 @@ import {
   resolveCountryCode,
   verifyProxyPreflight,
   type ProxyPreflightResult,
+  type ProxyConfig,
 } from './ashbyProxy.js';
 import { fillAshbyForm, glideCursor, sleep, verifyRequiredFieldsCommitted } from './ashbyFormFiller.js';
 import { browserManager } from './browserManager.js';
@@ -28,6 +30,7 @@ import { createLogger, haltWithDevAlert } from '../utils/logger.js';
 import { isSandboxTestMode } from '../config/sandboxTestMode.js';
 import { buildResumeSubmissionFilename } from '../utils/resumeNaming.js';
 import { observeAtsVerification, type VerificationProvider } from './atsVerification.js';
+import { solveCaptchaIfPresent } from './captcha/captchaSolver.js';
 import { toAshbyApplicationUrl } from '../scanner/atsDetector.js';
 import type { LiveSubmitResult } from './liveSubmit.js';
 import { isAshbySubmissionRetryAllowed } from './submissionRetry.js';
@@ -75,7 +78,7 @@ export async function waitForAshbyApplicationReady(page: Page, timeoutMs = 35000
 
   // 0. Fast check for closed / 404 postings
   const pageText = await page.evaluate(() => (document.body ? document.body.innerText : '')).catch(() => '');
-  if (/404|no longer available|position has been filled|job (?:not found|is closed|has ended)|no longer accepting/i.test(pageText)) {
+  if (/404|no longer (?:available|active|accepting)|position has been filled|page not found|posting.*inactive|job (?:not found|is closed|has ended)|this (?:position|job) is closed/i.test(pageText)) {
     const err: any = new Error('Job not found or no longer accepting applications on Ashby (404/closed)');
     err.code = 'JOB_CLOSED';
     err.stage = 'PAGE_LOAD';
@@ -192,9 +195,22 @@ export async function detectInteractiveChallenge(page: Page): Promise<ChallengeD
   };
 }
 
-async function throwIfAshbyChallenge(page: Page, stage: string): Promise<void> {
+async function throwIfAshbyChallenge(page: Page, stage: string, proxy?: ProxyConfig): Promise<void> {
   const challenge = await detectInteractiveChallenge(page);
   if (!challenge.detected) return;
+
+  const outcome = await solveCaptchaIfPresent({
+    ats: 'ashby',
+    page,
+    proxy,
+    allowPassive: false,
+  });
+
+  if (outcome.status === 'solved') {
+    const recheck = await detectInteractiveChallenge(page);
+    if (!recheck.detected) return;
+  }
+
   const error: Error & { stage?: string; classification?: string; challengeType?: VerificationProvider } = new Error(
     `External policy block: Interactive ${challenge.challengeType || 'unknown'} CAPTCHA detected during ${stage}`,
   );
@@ -208,6 +224,7 @@ export interface ConfirmationWaitOptions {
   timeoutMs?: number;
   graceWindowMs?: number;
   pollIntervalMs?: number;
+  proxy?: ProxyConfig;
   onChallengeDetected?: (challenge: ChallengeDetectionResult) => void;
 }
 
@@ -251,6 +268,19 @@ export async function waitForSubmitConfirmation(
         if (options.onChallengeDetected) {
           options.onChallengeDetected(challenge);
         }
+
+        const outcome = await solveCaptchaIfPresent({
+          ats: 'ashby',
+          page,
+          proxy: options.proxy,
+          allowPassive: false,
+        });
+
+        if (outcome.status === 'solved') {
+          await page.waitForTimeout(2000);
+          continue;
+        }
+
         const challengeType = challenge.challengeType || 'unknown';
         const challengeErr: any = new Error(
           `External policy block: Interactive ${challengeType} CAPTCHA intercepted submit`
@@ -274,6 +304,7 @@ export async function submitAshbyApplication(
     headless?: boolean;
     preloadedResumePath?: string;
     updateStatusFn?: (id: string, status: any, extra?: any) => Promise<any>;
+    recordSubmissionIntentFn?: (id: string) => Promise<string>;
   } = {}
 ): Promise<LiveSubmitResult & { telemetry?: AshbySubmissionTelemetry }> {
   if (isSandboxTestMode()) {
@@ -307,6 +338,7 @@ export async function submitAshbyApplication(
   let proxyOutcome: AshbySubmissionTelemetry['proxyOutcome'];
   let submitClickedAt: string | null = null;
   let submitClicked = false;
+  let submissionIntentAttempted = false;
 
   let managedBrowser: any = null;
   let context: any = null;
@@ -545,7 +577,7 @@ export async function submitAshbyApplication(
 
     // 3. Fill form fields
     stage = 'FORM_FILL';
-    await throwIfAshbyChallenge(page, stage);
+    await throwIfAshbyChallenge(page, stage, proxyConfig);
     const fillResult = await fillAshbyForm(page, application.resolved_fields || [], resumeLocalPath);
     committedFieldCount = fillResult.filledCount;
     log.info(`[AshbySubmit] Form populated: ${fillResult.filledCount} fields filled.`);
@@ -556,7 +588,7 @@ export async function submitAshbyApplication(
 
     // 4.5 Pre-submit validation gate: verify all required fields are committed on the live DOM
     stage = 'PRE_SUBMIT';
-    await throwIfAshbyChallenge(page, stage);
+    await throwIfAshbyChallenge(page, stage, proxyConfig);
     const requiredFieldPaths = (application.resolved_fields || [])
       .filter((f) => f.isRequired)
       .map((f) => f.fieldId || f.name)
@@ -620,10 +652,17 @@ export async function submitAshbyApplication(
     await sleep(3000, 5000);
 
     log.info('[AshbySubmit] Clicking submit button with humanized cursor glide...');
-    submitClickedAt = new Date().toISOString();
-    submitClicked = true;
+    if (!targetAppId) throw new Error('Cannot submit without a persisted application id for crash recovery.');
     stage = 'SUBMIT_CLICK';
-    await glideCursor(page, submitBtn, { click: true });
+    await clickWithPersistedSubmissionIntent(
+      () => (options.recordSubmissionIntentFn || recordSubmissionIntent)(targetAppId),
+      async () => {
+        submitClicked = true;
+        await glideCursor(page, submitBtn, { click: true });
+      },
+      () => { submissionIntentAttempted = true; },
+      (intentAt) => { submitClickedAt = intentAt; }
+    );
 
     // 6. Wait for success signal with instant interactive challenge quarantine (3s grace window)
     // Reference: ashby_application_success.png
@@ -633,6 +672,7 @@ export async function submitAshbyApplication(
       timeoutMs: 75000,
       graceWindowMs: 3000,
       pollIntervalMs: 1500,
+      proxy: proxyConfig,
       onChallengeDetected: (c) => {
         challengeType = (c.challengeType as any) || 'unknown';
       },
@@ -722,6 +762,7 @@ export async function submitAshbyApplication(
       proofCapturedAt,
       submitClickedAt,
       submitClicked: true,
+      submissionIntentAttempted: true,
       hasEmailProof: Boolean(proofEmailJson),
       telemetry: {
         deployedCommit,
@@ -796,7 +837,7 @@ export async function submitAshbyApplication(
     };
 
     if (targetAppId) {
-      await statusUpdater(targetAppId, 'FAILED', {
+      await statusUpdater(targetAppId, submissionIntentAttempted ? 'APPLYING' : 'FAILED', {
         error_message: errorMsg,
         error_details: {
           ...telemetry,
@@ -810,7 +851,7 @@ export async function submitAshbyApplication(
       }).catch(() => {});
     }
 
-    const retryAllowed = !submitClicked && isAshbySubmissionRetryAllowed({
+    const retryAllowed = !submissionIntentAttempted && !submitClicked && isAshbySubmissionRetryAllowed({
       success: false,
       status: 'FAILED',
       applicationId,
@@ -858,6 +899,7 @@ export async function submitAshbyApplication(
       proofFailedUrl: failedProofUrl || undefined,
       submitClickedAt,
       submitClicked,
+      submissionIntentAttempted,
       retryReason,
       verificationFailure,
       telemetry,
