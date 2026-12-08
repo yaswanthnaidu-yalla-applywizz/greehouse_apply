@@ -359,6 +359,9 @@ export function resolveStandardProfileAttribute(
     return targetCode;
   }
 
+  const nameComponent = profileNameComponent(field);
+  if (nameComponent) return profile[nameComponent]?.trim() || null;
+
   // Preferred Name
   if (/\bpreferred\s*(?:first\s*)?name\b/i.test(combined)) {
     if (profile.first_name && profile.first_name.trim().length > 0) {
@@ -367,46 +370,6 @@ export function resolveStandardProfileAttribute(
     if (profile.client_name && !profile.client_name.startsWith('AWL-')) {
       const parts = profile.client_name.trim().split(/\s+/);
       return parts[0] || null;
-    }
-    return null;
-  }
-
-  // First Name
-  if (
-    /(first|given|fore)\s*name/i.test(combined) ||
-    normId === 'first name' ||
-    normName === 'first name' ||
-    normId === 'first_name' ||
-    normName === 'first_name' ||
-    combined.includes('first name') ||
-    combined.includes('firstname')
-  ) {
-    if (profile.first_name && profile.first_name.trim().length > 0) {
-      return profile.first_name.trim();
-    }
-    if (profile.client_name && !profile.client_name.startsWith('AWL-')) {
-      const parts = profile.client_name.trim().split(/\s+/);
-      return parts[0] || null;
-    }
-    return null;
-  }
-
-  // Last Name
-  if (
-    /(last|family|sur)\s*name/i.test(combined) ||
-    normId === 'last name' ||
-    normName === 'last name' ||
-    normId === 'last_name' ||
-    normName === 'last_name' ||
-    combined.includes('last name') ||
-    combined.includes('lastname')
-  ) {
-    if (profile.last_name && profile.last_name.trim().length > 0) {
-      return profile.last_name.trim();
-    }
-    if (profile.client_name && !profile.client_name.startsWith('AWL-')) {
-      const parts = profile.client_name.trim().split(/\s+/);
-      return parts.length > 1 ? parts.slice(1).join(' ') : parts[0];
     }
     return null;
   }
@@ -562,7 +525,7 @@ export function resolveStandardProfileAttribute(
   // "employed by\b" is replaced with past-tense anchored variants to avoid matching
   // sponsorship questions like "to be employed by [Company]".
   if (
-    /(previously.*employed|worked for|worked at|former employee|previously worked|employed by.*company|ever been employed|past employment|worked here before|worked with us|worked under a different name|different name|interviewed.*(?:before|prior|in the past|past \d+)|history with\b|\b(?:have you (?:been|ever been|previously been) employed by|were you (?:ever )?employed by|check if you have previously been employed by)\b)/i.test(
+    /(previously.*employed|worked for|worked at|former employee|previously worked|employed by.*company|ever been employed|past employment|worked here before|worked with us|worked under a different name|different name|interviewed.*(?:before|prior|in the past|past \d+)|history with\b|provided any contract work|ever.*contract work|contractor (?:for|at|with)|\b(?:have you (?:been|ever been|previously been) employed by|were you (?:ever )?employed by|check if you have previously been employed by)\b)/i.test(
       combined
     )
   ) {
@@ -770,7 +733,8 @@ export function resolveStandardProfileAttribute(
     normId.includes('37872860002') ||
     normName.includes('37872860002') ||
     (/\bagree\b/i.test(combined) && !/disagree|restrict|non-compete|non compete/i.test(normLabel)) ||
-    (/\bconsent\b/i.test(combined) && !/restrict/i.test(normLabel))
+    (/\bconsent\b/i.test(combined) && !/restrict/i.test(normLabel)) ||
+    (field.type === 'checkbox' && /\baccept\b/i.test(normLabel) && !/decline|do not/i.test(normLabel))
   ) {
     if (field.type === 'checkbox') {
       return 'true';
@@ -962,6 +926,13 @@ export function resolveStandardProfileAttribute(
     }
   }
 
+  return null;
+}
+
+function profileNameComponent(field: ScannedField): 'first_name' | 'last_name' | null {
+  const combined = `${normalizeText(field.label)} ${normalizeText(field.name)} ${normalizeText(field.fieldId)}`;
+  if (/(first|given|fore)\s*name/i.test(combined) || combined.includes('firstname')) return 'first_name';
+  if (/(last|family|sur)\s*name/i.test(combined) || combined.includes('lastname')) return 'last_name';
   return null;
 }
 
@@ -1343,6 +1314,8 @@ export async function resolveTier1(
   if (candidateProfile && !isPreTier5Policy) {
     const matchedVal = resolveStandardProfileAttribute(field, candidateProfile);
     if (matchedVal !== null && matchedVal !== undefined && matchedVal.trim().length > 0) {
+      const nameComponent = profileNameComponent(field);
+      const componentValue = nameComponent ? candidateProfile[nameComponent]?.trim() : undefined;
       return {
         fieldId: field.fieldId,
         name: field.name,
@@ -1353,6 +1326,9 @@ export async function resolveTier1(
         resolvedByTier: 1,
         confidence: 1.0,
         isRequired: Boolean(field.isRequired),
+        provenance: { family: 'contact_profile' as const, evidenceKind: 'candidate_profile', evidenceKey: nameComponent && componentValue === matchedVal ? nameComponent : field.fieldId },
+
+
       };
     }
   }
@@ -1392,6 +1368,7 @@ export async function resolveTier1(
         source: 'supabase',
         resolvedByTier: 1,
         confidence: 0.95,
+        provenance: { family: 'unknown' as const, evidenceKind: 'candidate_profile', evidenceKey: field.fieldId },
         isRequired: Boolean(field.isRequired),
       };
     }
@@ -1417,6 +1394,7 @@ export async function resolveTier1(
         type: field.type,
         label: field.label,
         value: compEmail,
+        provenance: { family: 'contact_profile' as const, evidenceKind: 'candidate_profile', evidenceKey: 'company_email' },
         source: 'supabase',
         resolvedByTier: 1,
         confidence: 1.0,
@@ -1461,6 +1439,7 @@ export async function resolveTier1(
         type: field.type,
         label: field.label,
         value: finalValue,
+        provenance: { family: 'unknown' as const, evidenceKind: 'qa_bank', evidenceKey: fingerprint },
         source: 'supabase',
         resolvedByTier: 1,
         confidence: cachedQA.confidence ? Number(cachedQA.confidence) : 1.0,

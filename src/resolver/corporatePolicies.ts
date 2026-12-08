@@ -24,7 +24,7 @@ export function matchCorporatePolicy(field: ScannedField, profile?: ProfileRow |
   // "employed by" is restricted to past-tense phrasings to avoid matching sponsorship questions
   // like "to be employed by [Company]" which contain the same substring.
   if (
-    /\b(?:interviewed|interviewing)\b.*(?:before|prior|in the past|past \d+|previously|with us|at this company)|history with.*(?:company|organization|firm)|previously (?:employed|worked)|former employee|past employment with|\b(?:have you (?:been|ever been|previously been) employed by|were you (?:ever )?employed by|check if you have previously been employed by)\b/i.test(
+    /\b(?:interviewed|interviewing)\b.*(?:before|prior|in the past|past \d+|previously|with us|at this company)|history with.*(?:company|organization|firm)|previously (?:employed|worked|applied to)|former employee|past employment with|\b(?:have you (?:been|ever been|previously been) employed by|were you (?:ever )?employed by|check if you have previously been employed by)\b/i.test(
       combined
     )
   ) {
@@ -48,7 +48,7 @@ export function matchCorporatePolicy(field: ScannedField, profile?: ProfileRow |
 
   // 1e. Employee Referral & Internal Applicant Screening -> Always "No"
   if (
-    /\b(?:referral from a current employee|referred by a current employee|are you an internal candidate|applying as an internal candidate|currently an employee (?:with|at|of))\b/i.test(
+    /\b(?:referral from a current employee|referred by a current employee|are you an internal candidate|applying as an internal candidate|currently (?:an? (?:\w+\s+)?employee|employed) (?:with|at|of)|are you currently an? [\w\s-]+ employee|are you a current employee (?:with|at|of))\b/i.test(
       combined
     )
   ) {
@@ -151,7 +151,7 @@ export function matchCorporatePolicy(field: ScannedField, profile?: ProfileRow |
 
   // 4c. In-Person / Hybrid Work Attendance Commitment -> Affirmative
   if (
-    /\b(?:work from the office|in-person.*days|hybrid.*work model|able to work in person|meet this in-person requirement|willing and able to work.*(?:onsite|on-site|hybrid))\b/i.test(combined)
+    /\b(?:work from the office|in-person.*days|hybrid.*work model|able to work in person|meet this in-person requirement|willing and able to work.*(?:onsite|on-site|hybrid)|available to work on-site|within a \d+ mile radius.*on-site)\b/i.test(combined)
   ) {
     if (field.type === 'checkbox') {
       return 'true';
@@ -395,12 +395,38 @@ export function matchCorporatePolicy(field: ScannedField, profile?: ProfileRow |
 
   // 19. Non-Compete & Prior Restrictive Agreements -> "No"
   if (
-    /\b(?:currently bound by any agreement that would prevent|prevent you from accepting this role|bound by any non-disclosure or non-compete|conflict of interest with any former employer)\b/i.test(
+    /\b(?:currently bound by any agreement that would prevent|prevent you from accepting this role|bound by any non-disclosure or non-compete|conflict of interest with any former employer|post-employment restrictions?)\b/i.test(
       combined
     )
   ) {
     if (field.type === 'checkbox') return 'false';
     return matchChoiceOption('No', field.options) || 'No';
+  }
+
+  // 19b. Immediate Legal Eligibility to Begin Employment (from profile)
+  if (/\b(?:legally eligible to begin employment immediately)\b/i.test(combined)) {
+    const isAuthorized =
+      profile?.work_authorization !== 'No' &&
+      (profile as any)?.us_work_authorized !== false;
+    const target = isAuthorized ? 'Yes' : 'No';
+    return matchChoiceOption(target, field.options) || target;
+  }
+
+  // 19c. Prior H-1B Status / Petition Within Preceding 6 Years (from profile)
+  if (/\b(?:held h-?1b status|h-?1b petition approved.*preceding 6 years)\b/i.test(combined)) {
+    const auth = String(profile?.work_authorization || '').toLowerCase();
+    const hasH1b = /\bh-?1b\b/.test(auth);
+    const target = hasH1b ? 'Yes' : 'No';
+    return matchChoiceOption(target, field.options) || target;
+  }
+
+  // 19d. Consideration for Future Opportunities (non-SMS/marketing talent pool consent) -> "Yes"
+  if (
+    /\bconsidered for future opportunities\b/i.test(combined) &&
+    !/\b(?:sms|text message|text messages|whatsapp|mobile messaging|marketing|promotional)\b/i.test(combined)
+  ) {
+    if (field.type === 'checkbox') return 'true';
+    return matchChoiceOption('Yes', field.options) || 'Yes';
   }
 
   // 20. Professional References Willingness -> Affirmative
