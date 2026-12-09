@@ -203,7 +203,10 @@ export async function startGreenhouseMcp(options: GreenhouseMcpOptions): Promise
   app.use(express.json({ limit: '1mb' }));
   app.get('/health', (_request, response) => { response.status(200).json({ ok: true }); });
   app.get('/api/health', (_request, response) => { response.status(200).json({ ok: true }); });
-  app.post('/coordinator/bind_run', requireLocalBearer(options.coordinatorToken), async (request, response) => {
+  const allowedHost = options.allowNonLoopback && normalizedPublicBaseUrl ? new URL(normalizedPublicBaseUrl).hostname : undefined;
+  const localAuth = requireLocalBearer(options.coordinatorToken, allowedHost);
+  const runAuth = requireRunBearer(bindings, allowedHost);
+  app.post('/coordinator/bind_run', localAuth, async (request, response) => {
     const parsed = BindingSchema.safeParse(request.body);
     if (!parsed.success) { response.status(400).json({ error: 'Invalid run binding.' }); return; }
     try {
@@ -216,7 +219,7 @@ export async function startGreenhouseMcp(options: GreenhouseMcpOptions): Promise
       response.status(503).json({ error: 'Candidate service unavailable.' });
     }
   });
-  app.post('/coordinator/observe', requireLocalBearer(options.coordinatorToken), (request, response) => {
+  app.post('/coordinator/observe', localAuth, (request, response) => {
     const parsed = ObservationSchema.safeParse(request.body);
     if (!parsed.success) { response.status(400).json({ error: 'Invalid run observation.' }); return; }
     try {
@@ -224,19 +227,19 @@ export async function startGreenhouseMcp(options: GreenhouseMcpOptions): Promise
       response.status(200).json({ contractVersion: parsed.data.contractVersion, observed: true });
     } catch (error) { response.status(409).json({ error: error instanceof Error ? error.message : 'Observation rejected.' }); }
   });
-  app.post('/coordinator/run_answer', requireLocalBearer(options.coordinatorToken), (request, response) => {
+  app.post('/coordinator/run_answer', localAuth, (request, response) => {
     const parsed = RunAnswerSchema.safeParse(request.body);
     if (!parsed.success) { response.status(400).json({ error: 'Invalid run answer.' }); return; }
     try { bindings.recordAnswer(parsed.data); response.status(201).json({ contractVersion: parsed.data.contractVersion, recorded: true }); }
     catch (error) { response.status(409).json({ error: error instanceof Error ? error.message : 'Run answer rejected.' }); }
   });
-  app.post('/coordinator/qa_confirmation', requireLocalBearer(options.coordinatorToken), (request, response) => {
+  app.post('/coordinator/qa_confirmation', localAuth, (request, response) => {
     const parsed = QaConfirmationSchema.safeParse(request.body);
     if (!parsed.success) { response.status(400).json({ error: 'Invalid QA confirmation.' }); return; }
     try { response.status(201).json({ contractVersion: parsed.data.contractVersion, confirmationId: bindings.createQaConfirmation(parsed.data).id }); }
     catch (error) { response.status(409).json({ error: error instanceof Error ? error.message : 'QA confirmation rejected.' }); }
   });
-  app.post('/coordinator/fetch_otp', requireLocalBearer(options.coordinatorToken), async (request, response) => {
+  app.post('/coordinator/fetch_otp', localAuth, async (request, response) => {
     const parsed = FetchOtpSchema.safeParse(request.body);
     if (!parsed.success) { response.status(400).json({ error: 'Invalid OTP request.' }); return; }
     try {
@@ -253,8 +256,8 @@ export async function startGreenhouseMcp(options: GreenhouseMcpOptions): Promise
       response.status(409).json({ error: error instanceof Error ? error.message : 'OTP lookup rejected.' });
     }
   });
-  app.get('/resources/resume/:token', requireRunBearer(bindings), (request, response) => serveResumeReference(references, request, response, response.locals.authorizedRunId));
-  app.post('/mcp', requireRunBearer(bindings), async (request, response) => {
+  app.get('/resources/resume/:token', runAuth, (request, response) => serveResumeReference(references, request, response, response.locals.authorizedRunId));
+  app.post('/mcp', runAuth, async (request, response) => {
     const server = jsonToolServer(bindings, dependencies, references, () => publicUrl, response.locals.authorizedRunId);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     response.on('close', () => { void transport.close(); void server.close(); });
