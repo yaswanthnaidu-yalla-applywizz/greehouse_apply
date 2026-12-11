@@ -1,3 +1,10 @@
+# Autobots Playbook & Browser Adapter Session (2026-12-11)
+
+- Wired `@midscene/web` (`PlaywrightAgent` lazy-imported with Haiku config via `ANTHROPIC_API_KEY`) as a readback-verified fallback in `autobots/src/browser/midsceneFallback.ts` and `autobots/src/browser/actions.ts`.
+- Hardened `autobots/src/browser/observations.ts` (`ariaCombobox` support, Shadow DOM piercing via `queryAllDeep`, dropzone file inputs) and `autobots/src/browser/actions.ts` (`iti__divider` / `aria-disabled` skip, React Select clearing, checkbox label fallback).
+- Verified `autobots` `npm run typecheck` (0 errors) and `vitest` (`21/21` files, `137/137` tests passing, excluding `tests/browserSafety.network.test.ts` and `rrweb/test/extension.test.mjs`).
+- Live dry-run manifest (`201` links) reached `69` passing runs (`267` playbooks in `tmp/rrweb-playbooks/playbooks-70.sqlite`), including `ADP` (`1/3`), `Workable` (`4/4`), `Oracle Cloud HCM` (`6/6`), `CareerPlug` (`3/3`), `Greenhouse` (`9/11`), `Rippling` (`6/9`), `Ashby` (`4/21`), and unblocked `37` previously skipped links to their live application forms.
+
 # CapSolver submission-time CAPTCHA integration (2026-12-03, implemented — not deployed)
 
 - Implemented all 10 tasks from `docs/plans/2026-12-03-capsolver-integration.md`: `CAPTCHA_REQUIRED` status + migration 053, CapSolver config, client, solver, Greenhouse/Ashby/Lever wiring, dashboard badge + re-dispatch, and docs.
