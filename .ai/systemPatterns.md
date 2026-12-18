@@ -1,5 +1,11 @@
 # System Patterns — Architecture, Schemas & Rules
 
+## Application workflows and service boundary
+
+Greenhouse Apply owns CSV ingest, job templates, candidate profiles, the shared answer resolver, and its operator submission queue. Agent owns the chat-led workflow, including conversations, browser sessions, run state, and final submit checks for its own applications.
+
+Agent calls Greenhouse Apply's authenticated candidate MCP for candidate context, field resolution, résumé access, and email verification support. The service saves an answer to the QA bank when it receives separate confirmation. The Greenhouse Apply queue worker and the Agent browser driver each control their own submission flow. [Candidate service](../src/mcp/server.ts) · [Agent client](https://github.com/yaswanthnaidu-yalla-applywizz/autobots/blob/main/src/greenhouseClient.ts)
+
 ## Pipeline Architecture (Dual-Branch & Multi-ATS)
 
 ```
@@ -79,7 +85,7 @@ Short-circuits on first hit. Each tier feeds the next as fallback.
 | Tier | Module | Mechanism | Cost |
 |---|---|---|---|
 | 1 | `tier1Supabase.ts` | Direct lookup in `profiles` + `candidate_qa_bank` by fingerprint | Free (DB only) |
-| 2 | `tier2ResumeParse.ts` | `pdf-parse` on resume PDF → cached in `candidate_resume_parsed` (parse once) | Free after first parse |
+| 2 | `tier2ResumeParse.ts` | Read cached résumé text and facts on `profiles`. Parse the PDF on a cache miss. | Free after first parse |
 | 3 | `semanticSearch.ts` | OpenRouter `text-embedding-3-small` similarity (≥ 0.82) against candidate profile/raw-payload fact labels, then Supabase vector search against `candidate_qa_bank` | Embedding API cost |
 | 4 | `tier3FuzzyMatch.ts` | Fuse.js fuzzy match against candidate profile/raw-payload fact labels, then `candidate_qa_bank` | Free (in-memory) |
 | 5 | `tier5LLM.ts` via `llmSynthesizer.ts` | Dual-pass LLM with DeepSeek R1 escalation waterfall (Claude 3.5 Haiku primary → DeepSeek R1 via OpenRouter fallback). AI proposals recorded to `gh_ai_answer_reviews` for two-level review. Answers promoted to QA bank on submission or manager approval. | LLM cost |
@@ -280,6 +286,8 @@ The codebase was decomposed from earlier monolithic files into cohesive submodul
 
 ## Supabase DB Schema
 
+Production DB2 is Supabase Postgres. Supabase Storage holds private files and proof artifacts referenced by database rows. Agent keeps its own conversation and run state. See [deployment and data stores](techContext.md#data-stores).
+
 ### `profiles`
 | Column | Type | Notes |
 |---|---|---|
@@ -293,18 +301,13 @@ The codebase was decomposed from earlier monolithic files into cohesive submodul
 | `education` | JSONB | Array of education objects |
 | `work_experience` | JSONB | Array of experience objects |
 | `resume_storage_path` | TEXT | Supabase Storage path (Migration **033**) |
+| `resume_text` | TEXT | Cached extracted résumé text |
+| `resume_facts` | JSONB | Cached structured résumé facts |
 | `raw_api_payload` | JSONB | Full ApplyWizz API response |
 | `last_api_fetch_at` | TIMESTAMPTZ | Tier 4 refetch timestamp |
 | `zoho_connected` | BOOLEAN | Zoho email eligibility flag |
 
-### `candidate_resume_parsed`
-| Column | Type | Notes |
-|---|---|---|
-| `applywizz_id` | TEXT UNIQUE FK | |
-| `raw_text` | TEXT | Full extracted text |
-| `structured` | JSONB | `{name, email, phone, skills[], experience[], education[], rawSections}` |
-| `parse_failed` | BOOLEAN | |
-| `parse_error` | TEXT | |
+Migration 004 moved the legacy `candidate_resume_parsed` cache to `profiles`. The December 17 DB2 catalog check confirmed the profile columns.
 
 ### `gh_candidate_qa_bank`
 | Column | Type | Notes |
@@ -482,7 +485,7 @@ Wizard live submission remains disabled until the submission-intent persistence 
 API guards: `/api/applications|candidates|notifications` → operator+dev; `/api/admin` → admin+dev; `/api/manager` → manager+dev; `/api/dev` → dev. Login returns `homePath`. CSV **▶ Start** lives on the Admin dashboard.
 
 ## Key Architectural Rules
-1. **Never re-parse a resume** — always check `candidate_resume_parsed` before calling pdf-parse
+1. **Reuse the résumé cache.** Check `profiles.resume_text` and `profiles.resume_facts` before calling `pdf-parse`.
 2. **Always fingerprint questions** — never store answers by raw label string
 3. **LLM is last resort** — Tiers 1–4 must all miss before Tier 5 fires
 4. **Idempotent upserts everywhere** — pipeline is safe to re-run; no duplicate rows

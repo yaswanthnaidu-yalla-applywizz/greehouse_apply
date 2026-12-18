@@ -3,6 +3,8 @@
 ## What This Is
 Internal bulk job-application automation platform. Operators upload CSV candidate-to-job mappings; the system scans job forms, resolves candidate answers, and submits applications with operator review at the approval gate.
 
+Greenhouse Apply also provides the authenticated candidate service used by [Agent](https://github.com/yaswanthnaidu-yalla-applywizz/autobots), a separate chat-led application workflow. Greenhouse Apply owns candidate data and the bulk pipeline. Agent owns its conversations, browser runs, and submit outcomes.
+
 ## Target Users
 - **Operators** — review, approve, and submit applications through the dashboard.
 - **Managers / COO** — review team-scoped client activity at `/manager`.
@@ -11,17 +13,17 @@ Internal bulk job-application automation platform. Operators upload CSV candidat
 
 ## Current ATS Status
 - **Greenhouse** — supported production workflow for `boards.greenhouse.io`, `job-boards.greenhouse.io`, `app.greenhouse.io`, custom subdomains, and `grnh.se` shortlinks.
-- **Ashby** — scanner and submission code are implementation-ready; residential proxy configuration and a live end-to-end submission smoke test remain blockers. Do not describe Ashby as live or production-ready until verified.
-- **ATS expansion candidates** — research and context maintenance only. No implementation is approved. Work proceeds sequentially, with Lever the only next candidate. Each platform requires its own completed plan before implementation.
+- **Ashby.** Project records document live bulk submissions. Keep rollout under observation.
+- **Lever.** Scanner and submitter code exist. Production use remains unverified in the December 17 handoff.
 
-Research order: **Lever, SmartRecruiters, ApplyToJob, JazzHR, Rippling, Workable, BambooHR**. Present scope is research for Lever single-page automation. Eligibility rules for multi-step forms, account/SSO, SMS, CAPTCHA, redirects, and ambiguous domains are undecided and must be set in each platform plan.
+Lever is the next rollout assessment. The remaining research order is SmartRecruiters, ApplyToJob, JazzHR, Rippling, Workable, and BambooHR. Each platform requires its own completed plan before expansion.
 
 ## Hard Constraints
 - ATS submission uses **Playwright only**. API-based scanning is allowed; API-based submission is not.
 - Preserve resolver safeguards, cached resume behavior, SHA-256 question fingerprinting, idempotent upserts, and headful/headless compatibility.
 - Jobs are not skipped solely because of field count. Required-field resolution and submission safeguards still apply to large forms.
 - Candidate identity source: ApplyWizz API (`https://www.apply-wizz.me/api/get-client-details?applywizz_id=AWL-****`).
-- Deployment: Railway (single service, Docker).
+- Production services run in the Greenhouse project on Railway. See [deployment and data stores](techContext.md#deployment).
 - Submission-time CAPTCHA solving uses CapSolver behind `CAPSOLVER_ENABLED` + `CAPSOLVER_API_KEY`; it is operational only when both are configured. Unsupported providers still hold as `CAPTCHA_REQUIRED`.
 
 ## Explicit Out of Scope

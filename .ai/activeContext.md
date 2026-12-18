@@ -1,3 +1,8 @@
+# CTO technical reference (2026-12-17)
+
+- Prepared the local handoff at `docs/tech_handover.md`. The [project brief](projectbrief.md), [system patterns](systemPatterns.md), [deployment notes](techContext.md#deployment), and [progress log](progress.md) reflect the December 17 checks.
+- Agent's deployed revision, normal hosted driver path through the candidate service, active D1/R2 usage, and hosted end-to-end submission still need verification. Lever rollout verification remains open for Greenhouse Apply.
+
 # Autobots Playbook & Browser Adapter Session (2026-12-11)
 
 - Wired `@midscene/web` (`PlaywrightAgent` lazy-imported with Haiku config via `ANTHROPIC_API_KEY`) as a readback-verified fallback in `autobots/src/browser/midsceneFallback.ts` and `autobots/src/browser/actions.ts`.
@@ -2759,3 +2764,10 @@ Cross River follow-up reproduced a false-positive React-Select commitment result
 - Tasks 1–2 are complete/reviewed. Task 3 Docker runtime verification is blocked on published host-port allocation and has unvalidated current WIP. Task 4 browser test is pending; its build/typecheck and package hash do not prove runtime behavior. Tasks 5–11 have not started.
 - Do not claim the parent TwinLens combined Graphify is ready: its semantic build timed out and fallback state is unknown. No code changes, tests, Docker probes, submissions, deployment, push, migrations, or DB2 writes were made in this checkpoint.
 
+
+# Repository quality measurement (2026-12-18)
+
+- Installed the supplied Mercor measurement skill in the local Codex skills directory. Ran it with models, remote probing, and builds disabled on a clean local clone of dev at d91eab0. The four verified artifacts are in `tmp/repo-quality-measurement-d91eab0/`. The report status is `partial / llm_disabled`.
+
+- The Claude-assisted rerun on d91eab0 wrote a partial report. Both model lanes were unscored. A minimal connection test returned an expired Anthropic profile login.
+- Completed both model lanes with Codex and GPT-6.2 Sol on the same commit. Verified four reports in tmp/Greenhouse-Apply-Repo-Quality-Report-d91eab0/. The measurement reports logic depth 5 and 51 mined task ideas. A temporary skill copy provided the Windows launch, prompt, and history-permission adaptations.

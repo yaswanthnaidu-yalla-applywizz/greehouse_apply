@@ -176,7 +176,7 @@ const envSchema = z.object({
   SUPABASE_STORAGE_BUCKET_PROOFS: z.string().default('proofs_web'),
 
   /** Zoho Mail Reader Connector URL */
-  ZOHO_CONNECTOR_URL: z.string().default('https://zoho-mail-reader.onrender.com/'),
+  ZOHO_CONNECTOR_URL: z.string().default('https://mailreader.applywizz.ai/'),
 
   /** Zoho Mail Reader Login Username / Email */
   ZOHO_CONNECTOR_USER: z.string().optional(),

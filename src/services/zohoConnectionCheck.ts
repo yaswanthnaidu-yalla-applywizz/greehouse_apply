@@ -3,7 +3,7 @@ import type { ProfileRow } from '../db/profiles.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('Zoho Connection Check');
-const DEFAULT_CONNECTOR_URL = 'https://zoho-mail-reader.onrender.com/';
+const DEFAULT_CONNECTOR_URL = 'https://mailreader.applywizz.ai/';
 
 export interface ZohoConnectionCheckResult {
   connectedByApplywizzId: Map<string, boolean>;
