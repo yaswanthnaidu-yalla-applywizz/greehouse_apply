@@ -103,6 +103,17 @@ export const ApplicationStatusBadge: React.FC<ApplicationStatusBadgeProps> = ({
         </span>
       );
 
+    case 'CAPTCHA_REQUIRED':
+      return (
+        <span
+          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#ff9f0a]/15 text-[#ff9f0a] border border-[#ff9f0a]/30 ${className}`}
+          title="CAPTCHA could not be solved; re-dispatch to try again"
+        >
+          <span className="w-2 h-2 rounded-full bg-[#ff9f0a]"></span>
+          <span>CAPTCHA Required</span>
+        </span>
+      );
+
     case 'FAILED':
       return (
         <span

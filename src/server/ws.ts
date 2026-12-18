@@ -83,11 +83,16 @@ class WebSocketManager {
         }
 
         const isSandbox = process.env.SANDBOX === 'true' || process.env.SANDBOX === '1';
-        const hasTestBypass = req.headers['x-test-bypass'] === 'true';
-        const isTestEnv =
-          process.env.NODE_ENV === 'test' ||
-          process.argv.some((arg) => arg.toLowerCase().includes('test')) ||
-          hasTestBypass;
+        const isTestEnv = process.env.NODE_ENV === 'test';
+        const hasTestBypass = isTestEnv && req.headers['x-test-bypass'] === 'true';
+
+        if (process.env.NODE_ENV === 'production' && (isSandbox || !isSupabaseConfigured())) {
+          if (socket.writable) {
+            socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+          }
+          socket.destroy();
+          return;
+        }
 
         // 2. Reject unauthenticated request without token
         if (!token && !isSandbox && !hasTestBypass) {

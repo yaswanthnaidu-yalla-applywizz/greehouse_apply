@@ -586,11 +586,26 @@ export class PlaywrightScanner {
         timeout: this.timeoutMs,
       });
 
-      // Check HTTP error status
+      // Check HTTP error status; for custom domains with gh_jid blocked by 403/429, fall back to direct Greenhouse embed URL
       const httpStatus = response ? response.status() : 200;
       if (httpStatus >= 400) {
-        template.isExpired = true;
-        return template;
+        const parsedInput = new URL(url);
+        const ghJid = parsedInput.searchParams.get('gh_jid');
+        const isGhHost = parsedInput.hostname.toLowerCase().endsWith('greenhouse.io');
+        if ((httpStatus === 403 || httpStatus === 429) && ghJid && !isGhHost) {
+          const embedFallback = `https://boards.greenhouse.io/embed/job_app?token=${encodeURIComponent(ghJid)}`;
+          const fbRes = await page.goto(embedFallback, {
+            waitUntil: 'domcontentloaded',
+            timeout: this.timeoutMs,
+          }).catch(() => null);
+          if (!fbRes || fbRes.status() >= 400) {
+            template.isExpired = true;
+            return template;
+          }
+        } else {
+          template.isExpired = true;
+          return template;
+        }
       }
 
       // Some company marketing pages host the real Greenhouse form in an iframe.
@@ -638,7 +653,7 @@ export class PlaywrightScanner {
       }
 
       // Extract text content for closed / expired keyword detection
-      const pageText: string =
+      let pageText: string =
         (await page.evaluate<string>(`
           (() => {
             if (typeof window.__name === 'undefined') window.__name = function(fn) { return fn; };
@@ -653,9 +668,59 @@ export class PlaywrightScanner {
         }
       }
 
+      // Some job pages render their application only after the visitor activates Apply.
+      // Click only a visible, non-submit form-opening control, and only when no field is visible.
+      const hasVisibleFields = await page.evaluate(() => Array.from(
+        document.querySelectorAll('form input:not([type="hidden"]):not([type="submit"]), form select, form textarea'),
+      ).some((field) => {
+        const element = field as HTMLElement;
+        return element.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ?? element.offsetParent !== null;
+      })).catch(() => true);
+      if (!hasVisibleFields) {
+        const candidates = page.locator('button, [role="button"], input[type="button"], a[href^="#"]');
+        const candidateCount = await candidates.count();
+        for (let index = 0; index < candidateCount; index++) {
+          const candidate = candidates.nth(index);
+          if (!await candidate.isVisible().catch(() => false)) continue;
+          const details = await candidate.evaluate((element) => {
+            const button = element instanceof HTMLButtonElement;
+            const submitControl = button
+              ? element.getAttribute('type')?.toLowerCase() === 'submit' || (!element.hasAttribute('type') && !!element.form)
+              : element instanceof HTMLInputElement && element.type === 'submit';
+            return {
+              text: (element.textContent || (element as HTMLInputElement).value || element.getAttribute('aria-label') || '').trim(),
+              submitControl,
+            };
+          }).catch(() => ({ text: '', submitControl: true }));
+          if (details.submitControl || !/^(?:apply|apply now|apply for this job|apply for this position)$/i.test(details.text)) continue;
+          await candidate.click({ timeout: 1500 }).catch(() => {});
+          await page.waitForTimeout(300);
+          break;
+        }
+      }
+
+      pageText = await page.evaluate(() => document.body?.innerText || '').catch(() => pageText);
+      for (const pattern of EXPIRED_PATTERNS) {
+        if (pattern.test(pageText) && !pageText.includes('Submit Application')) {
+          template.isExpired = true;
+          return template;
+        }
+      }
+
       // Check for listing-page redirect with 0 jobs and no application form
-      const formPresent = await page.$('form#application_form, form#app_form, form[action*="applications"]').catch(() => null);
-      if (isZeroJobsExpiredPage(pageText, !!formPresent)) {
+      const formPresent = await page.$('form#application_form, form#app_form, form[id*="application" i], form[action*="applications"]').catch(() => null);
+      const hasApplyAction = await page.evaluate(() => Array.from(
+        document.querySelectorAll('button, [role="button"], input[type="button"], a[href^="#"]'),
+      ).some((element) => {
+        const control = element as HTMLElement;
+        const text = (control.innerText || (control as HTMLInputElement).value || control.getAttribute('aria-label') || '').trim();
+        const visible = control.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ?? control.offsetParent !== null;
+        const submitControl = control instanceof HTMLButtonElement &&
+          (control.getAttribute('type')?.toLowerCase() === 'submit' || (!control.hasAttribute('type') && !!control.form));
+        return visible && !submitControl && /^(?:apply|apply now|apply for this job|apply for this position)$/i.test(text);
+      })).catch(() => false);
+      const applicationSurfacePresent = !!formPresent || hasApplyAction;
+      if (isZeroJobsExpiredPage(pageText, applicationSurfacePresent)) {
         template.isExpired = true;
         return template;
       }
@@ -664,7 +729,7 @@ export class PlaywrightScanner {
       const submitBtnPresent = await page.$(
         'button[type="submit"], input[type="submit"], #submit_app, button:has-text("Submit Application")'
       ).catch(() => null);
-      if (isClosedJobNoEmbeddedForm({ hasEmbeddedForm: !!formPresent, hasSubmitButton: !!submitBtnPresent, pageText })) {
+      if (isClosedJobNoEmbeddedForm({ hasEmbeddedForm: applicationSurfacePresent, hasSubmitButton: !!submitBtnPresent, pageText })) {
         template.isExpired = true;
         return template;
       }

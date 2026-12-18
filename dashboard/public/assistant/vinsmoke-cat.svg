@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" role="img" aria-label="Black cat wearing a blue cape">
+  <defs>
+    <linearGradient id="cape" x2="0" y2="1"><stop stop-color="#70b8ff"/><stop offset=".48" stop-color="#3267d9"/><stop offset="1" stop-color="#202f85"/></linearGradient>
+    <linearGradient id="fur" x2="0" y2="1"><stop stop-color="#343945"/><stop offset="1" stop-color="#111318"/></linearGradient>
+    <filter id="shadow"><feGaussianBlur stdDeviation="4"/></filter>
+  </defs>
+  <ellipse cx="91" cy="164" rx="51" ry="8" fill="#000" opacity=".38" filter="url(#shadow)"/>
+  <path d="M37 113q53-32 108 0l16 46H20z" fill="url(#cape)" stroke="#101d53" stroke-width="3"/>
+  <path d="m67 108 24 24 24-24 19 51H48z" fill="#192338" stroke="#090b11" stroke-width="3"/>
+  <path d="M53 61 46 30l27 18q19-7 37 0l26-18-6 33c12 17 6 42-11 54-18 13-40 13-58 0-18-12-25-37-8-56z" fill="url(#fur)" stroke="#090b10" stroke-width="4"/>
+  <path d="m51 42 7 24 16-18m54-6-7 24-15-18" fill="#667083" stroke="#090b10" stroke-width="2"/>
+  <path d="M64 79q11-10 22 0m13 0q11-10 22 0" fill="none" stroke="#96dcff" stroke-width="4" stroke-linecap="round"/>
+  <ellipse cx="91" cy="92" rx="5" ry="4" fill="#f2b5c0"/><path d="M91 96q-9 8-15 1m15-1q9 8 15 1" fill="none" stroke="#a5a8b3" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M59 94 34 90m26 12-27 4m88-12 25-4m-26 16 26 3" stroke="#a9afbf" stroke-width="2" stroke-linecap="round"/>
+  <path d="M90 121v23m-7-13 7 8 8-8" fill="none" stroke="#d6e8ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M55 117q-18 26-11 43h16q-4-14 4-28m62-15q18 26 11 43h-16q4-14-4-28" fill="#2c5fc1" stroke="#101d53" stroke-width="2"/>
+  <path d="M46 145q45 15 91 0" fill="none" stroke="#a9d5ff" stroke-width="3" opacity=".85"/>
+</svg>

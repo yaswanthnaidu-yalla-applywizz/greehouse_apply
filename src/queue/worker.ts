@@ -40,8 +40,8 @@ export async function handleWorkerSubmissionResult(
     const logChange = context?.logStatusChangeFn || logQueueStatusChange;
     try {
       await logChange(applicationId, 'APPLYING', 'APPLIED');
-    } catch {
-      // Non-critical logging failure
+    } catch (logErr: unknown) {
+      log.warn(`[Worker] Failed to record status change for ${applicationId}:`, logErr instanceof Error ? logErr.message : String(logErr));
     }
 
     return {
@@ -76,7 +76,9 @@ export async function handleWorkerSubmissionResult(
     const logChange = context?.logStatusChangeFn || logQueueStatusChange;
     try {
       await logChange(applicationId, 'APPLYING', 'QUEUED');
-    } catch {}
+    } catch (logErr: unknown) {
+      log.warn(`[Worker] Failed to record status change to QUEUED for ${applicationId}:`, logErr instanceof Error ? logErr.message : String(logErr));
+    }
     return {
       status: 'QUEUED',
       updated: false,

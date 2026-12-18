@@ -22,6 +22,7 @@ function htmlTemplatePlugin(): Plugin {
     <link rel="apple-touch-icon" href="/logo.webp" />
     <title>ApplyWizz Greenhouse Operator Dashboard</title>
     <link rel="stylesheet" href="/dashboard.css" />
+    <link rel="stylesheet" href="/assistant.css" />
     <link rel="stylesheet" href="/tokens.css" />
   </head>
   <body class="bg-[#FFF5EB] text-[#1A1A2E] antialiased select-none font-sans min-h-screen">
@@ -45,6 +46,7 @@ function htmlTemplatePlugin(): Plugin {
     <link rel="apple-touch-icon" href="/logo.webp" />
     <title>Apply Wizz — Admin</title>
     <link rel="stylesheet" href="/dashboard.css" />
+    <link rel="stylesheet" href="/assistant.css" />
     <link rel="stylesheet" href="/tokens.css" />
   </head>
   <body class="bg-[#FFF5EB] text-[#1A1A2E] min-h-screen">

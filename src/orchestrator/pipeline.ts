@@ -21,6 +21,8 @@ import { readAndDeduplicateUrls, resolveShortlink, atsFromUrl } from '../scanner
 import { PlaywrightScanner } from '../scanner/playwrightScanner.js';
 import { exportScannedJobs } from '../scanner/exportScannedJobs.js';
 import { AshbyScanner } from '../scanner/ashbyScanner.js';
+import { LeverScanner } from '../scanner/leverScanner.js';
+import { groupScanUrlsByAts, scanUrlsByAts } from '../scanner/atsScanRouting.js';
 import { segregateCandidatesByApplyWizzId, exportCandidateSegments } from '../candidate/segregator.js';
 import { syncCaCandidateAssignments } from '../services/caAssignmentSync.js';
 import { getSandboxCaEmail } from '../db/sandboxAssignment.js';
@@ -230,9 +232,13 @@ export class V1Pipeline {
         log.info(`[Pipeline Phase B] 🌐 Scanning ${uniqueUrls.length} unique URLs with Playwright pool...`);
       }
       let scanCompleted = false;
-      let scannedCount = 0;
-      let scanFailures = 0;
+      const scanGroups = groupScanUrlsByAts(uniqueUrls);
+      let scannedCount = scanGroups.unsupportedLever.length;
+      let scanFailures = scanGroups.unsupportedLever.length;
       let expiredScans = 0;
+      if (scanGroups.unsupportedLever.length > 0) {
+        log.warn(`[Pipeline Phase B] Skipping ${scanGroups.unsupportedLever.length} unsupported Lever URL(s); only standard jobs.lever.co board URLs are routed to LeverScanner.`);
+      }
       const reportScanProgress = (): void => {
         if (scannedCount === uniqueUrls.length || scannedCount % 25 === 0) {
           log.info(
@@ -253,9 +259,6 @@ export class V1Pipeline {
           },
         });
 
-        const ashbyUrls = uniqueUrls.filter((u) => atsFromUrl(u) === 'ashby');
-        const greenhouseUrls = uniqueUrls.filter((u) => atsFromUrl(u) !== 'ashby');
-
         const ashbyScanner = new AshbyScanner({
           workerPoolSize: scanWorkers,
           timeoutMs: config.PLAYWRIGHT_TIMEOUT,
@@ -273,29 +276,47 @@ export class V1Pipeline {
           },
         });
 
-        const [ghTemplates, ashbyTemplates] = await Promise.all([
-          greenhouseUrls.length > 0 ? scanner.scanUniqueUrls(greenhouseUrls) : Promise.resolve([]),
-          ashbyUrls.length > 0 ? ashbyScanner.scanUniqueUrls(ashbyUrls) : Promise.resolve([]),
-        ]);
+        const leverScanner = new LeverScanner({
+          workerPoolSize: scanWorkers,
+          timeoutMs: config.PLAYWRIGHT_TIMEOUT,
+          minJitterMs: config.SCANNER_JITTER_MIN_MS,
+          maxJitterMs: config.SCANNER_JITTER_MAX_MS,
+          onJobScanned: (job) => {
+            scannedCount++;
+            if (job.isExpired) expiredScans++;
+            reportScanProgress();
+          },
+          onScanFailed: () => {
+            scannedCount++;
+            scanFailures++;
+            reportScanProgress();
+          },
+        });
 
-        scannedTemplates = [...ghTemplates, ...ashbyTemplates];
+        const { templates } = await scanUrlsByAts(uniqueUrls, {
+          greenhouse: scanner,
+          ashby: ashbyScanner,
+          lever: leverScanner,
+        });
+        scannedTemplates = templates;
         scanCompleted = true;
       } catch (err: any) {
         if (isPipelineAbortedError(err)) {
           throw err;
         }
-        log.warn(`[Pipeline Phase B] ⚠️ Playwright scan encountered non-fatal error: ${err.message}. Continuing.`);
+        log.warn(`[Pipeline Phase B] ⚠️ ATS scan encountered non-fatal error: ${err.message}. Continuing.`);
       }
 
       if (scanCompleted) {
         await exportScannedJobs(scannedTemplates, resolvedOutputDir);
         const greenhouseCount = scannedTemplates.filter((template) => atsFromUrl(template.jobUrl) === 'greenhouse').length;
-        const ashbyCount = scannedTemplates.length - greenhouseCount;
+        const ashbyCount = scannedTemplates.filter((template) => atsFromUrl(template.jobUrl) === 'ashby').length;
+        const leverCount = scannedTemplates.filter((template) => atsFromUrl(template.jobUrl) === 'lever').length;
         try {
           if (!isSandboxTestMode()) await sendEmail({
             to: 'yaswanthnaiduyalla@applywizz.ai',
             subject: 'ApplyWizz job scanning complete',
-            text: `Scanned ${scannedCount}/${uniqueUrls.length} job URLs. Greenhouse: ${greenhouseCount}. Ashby: ${ashbyCount}. Expired: ${expiredScans}. Failed: ${scanFailures}.`,
+            text: `Scanned ${scannedCount}/${uniqueUrls.length} job URLs. Greenhouse: ${greenhouseCount}. Ashby: ${ashbyCount}. Lever: ${leverCount}. Expired: ${expiredScans}. Failed: ${scanFailures}.`,
           });
         } catch (emailErr: any) {
           log.warn(`[Pipeline Phase B] Scan-complete email failed: ${emailErr?.message || emailErr}`);

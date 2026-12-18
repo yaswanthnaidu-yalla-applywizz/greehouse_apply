@@ -7,6 +7,9 @@ import fs from 'fs';
 import path from 'path';
 import { getDbClient, isSupabaseConfigured } from './client.js';
 import type { JobPostingFacts, ScannedField } from '../types/index.js';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('Templates DB');
 
 export interface TemplateRow {
   id?: string;
@@ -92,8 +95,8 @@ export async function getTemplateByUrl(jobUrl: string): Promise<TemplateRow | nu
       if (!error && data) {
         return data as TemplateRow;
       }
-    } catch (err: any) {
-      // Fall through to local fallback
+    } catch (err: unknown) {
+      log.warn('[Templates DB] Failed to list templates from Supabase:', err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -137,8 +140,8 @@ export async function listTemplates(): Promise<TemplateRow[]> {
       if (!error && data) {
         return (data || []) as TemplateRow[];
       }
-    } catch (err: any) {
-      // Fall through to local fallback
+    } catch (err: unknown) {
+      log.warn('[Templates DB] Failed to list templates from Supabase:', err instanceof Error ? err.message : String(err));
     }
   }
 

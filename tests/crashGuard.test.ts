@@ -46,25 +46,21 @@ describe('Process Crash Guard (Phase 1)', () => {
     expect(exitMock).not.toHaveBeenCalled();
   });
 
-  it('startup sweep transitions stale OTP_REQUIRED rows (>10 min old) to QUEUED', async () => {
+  it('recovers stale applications according to persisted submission evidence', async () => {
     const now = Date.now();
     const staleTime = new Date(now - 15 * 60 * 1000).toISOString();
     const freshTime = new Date(now - 2 * 60 * 1000).toISOString();
 
     const mockDb = {
       applications: [
-        { id: 'app-stale-1', status: 'OTP_REQUIRED', updated_at: staleTime },
-        { id: 'app-stale-2', status: 'APPLYING', updated_at: staleTime },
-        { id: 'app-fresh-1', status: 'OTP_REQUIRED', updated_at: freshTime },
-        { id: 'app-other', status: 'RETRY', updated_at: staleTime },
+        { id: 'app-stale-1', status: 'OTP_REQUIRED', updated_at: staleTime, submitted_at: null, proof_web_url: null },
+        { id: 'app-stale-2', status: 'APPLYING', updated_at: staleTime, submitted_at: null, proof_web_url: null },
+        { id: 'app-proof', status: 'APPLYING', updated_at: staleTime, submitted_at: staleTime, proof_web_url: 'https://proof/web.png' },
+        { id: 'app-submitted', status: 'APPLYING', updated_at: staleTime, submitted_at: staleTime, proof_web_url: null },
+        { id: 'app-intent', status: 'APPLYING', updated_at: staleTime, submitted_at: null, submission_intent_at: staleTime, proof_web_url: null },
+        { id: 'app-fresh-1', status: 'OTP_REQUIRED', updated_at: freshTime, submitted_at: null, proof_web_url: null },
+        { id: 'app-other', status: 'RETRY', updated_at: staleTime, submitted_at: null, proof_web_url: null },
       ],
-      async updateRows(ids: string[], newStatus: string) {
-        for (const app of this.applications) {
-          if (ids.includes(app.id)) {
-            app.status = newStatus;
-          }
-        }
-      },
     };
 
     const count = await sweepStaleApplications({
@@ -75,15 +71,42 @@ describe('Process Crash Guard (Phase 1)', () => {
             new Date(a.updated_at).getTime() < cutoff.getTime()
         );
       },
-      updateStatus: async (ids, status) => {
-        await mockDb.updateRows(ids, status);
+      updateStatus: async (observed, status) => {
+        const current = mockDb.applications.find((app) => app.id === observed.id);
+        if (!current || current.status !== observed.status || current.updated_at !== observed.updated_at ||
+          current.submitted_at !== observed.submitted_at || current.submission_intent_at !== observed.submission_intent_at ||
+          current.proof_web_url !== observed.proof_web_url) return false;
+        current.status = status;
+        return true;
       },
     });
 
-    expect(count).toBe(2);
+    expect(count).toBe(3);
     expect(mockDb.applications.find((a) => a.id === 'app-stale-1')?.status).toBe('QUEUED');
     expect(mockDb.applications.find((a) => a.id === 'app-stale-2')?.status).toBe('QUEUED');
+    expect(mockDb.applications.find((a) => a.id === 'app-proof')?.status).toBe('EMAIL_PROOF_PENDING');
+    expect(mockDb.applications.find((a) => a.id === 'app-submitted')?.status).toBe('APPLYING');
+    expect(mockDb.applications.find((a) => a.id === 'app-intent')?.status).toBe('APPLYING');
     // Startup sweep leaves fresh OTP_REQUIRED rows (< 10 min old) untouched:
     expect(mockDb.applications.find((a) => a.id === 'app-fresh-1')?.status).toBe('OTP_REQUIRED');
+  });
+
+  it('does not overwrite a row whose status or evidence changes after the stale read', async () => {
+    const staleTime = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+    const current = { id: 'app-race', status: 'APPLYING', updated_at: staleTime, submitted_at: null as string | null, proof_web_url: null as string | null };
+
+    const count = await sweepStaleApplications({
+      fetchStale: async () => [{ ...current }],
+      updateStatus: async (observed, status) => {
+        current.status = 'APPLIED';
+        current.submitted_at = new Date().toISOString();
+        if (current.status !== observed.status || current.submitted_at !== observed.submitted_at) return false;
+        current.status = status;
+        return true;
+      },
+    });
+
+    expect(count).toBe(0);
+    expect(current.status).toBe('APPLIED');
   });
 });

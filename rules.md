@@ -131,3 +131,9 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 - Only code bugs justify code changes. Data faults and retryables are fixed by data correction or operator retry — never by editing the resolver, form filler, or submission engine.
 - If a change is proposed to fix a minority failure class, explicitly state the estimated risk to the majority success class. If that risk is non-zero and unquantifiable, do not make the change.
 - **Precedent:** An 80% success rate was destroyed by editing code to fix a 16% location-error (data fault) failure class. This must not happen again.
+
+## 6. Show Before Acting
+
+**Show the exact steps and get explicit approval before executing.**
+
+- Present what you are going to do (files, scripts, DB reads/writes, network/live actions) and wait for approval before running it.

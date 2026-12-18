@@ -657,7 +657,9 @@ export async function updateResumeStoragePath(
         resume_storage_path: storagePath,
         updated_at: new Date().toISOString(),
       });
-    } catch {}
+    } catch (err: unknown) {
+      log.warn(`[Profiles] Failed to update resume storage path for ${applywizzId}:`, err instanceof Error ? err.message : String(err));
+    }
   }
 }
 
@@ -676,7 +678,9 @@ export async function updateParsedResume(
         resume_facts: resumeFacts,
         updated_at: new Date().toISOString(),
       });
-    } catch {}
+    } catch (err: unknown) {
+      log.warn(`[Profiles] Failed to update parsed resume for ${applywizzId}:`, err instanceof Error ? err.message : String(err));
+    }
   }
 }
 

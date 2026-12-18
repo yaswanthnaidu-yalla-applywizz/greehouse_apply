@@ -983,7 +983,7 @@ export async function copyProfilesFromDb2(
  * Backfills profiles.zoho_connected from the Zoho Mail Reader REST API.
  */
 export async function backfillZohoConnectedProfiles(pool: pg.Pool): Promise<number> {
-  const connectorUrl = process.env.ZOHO_CONNECTOR_URL || 'https://zoho-mail-reader.onrender.com/';
+  const connectorUrl = process.env.ZOHO_CONNECTOR_URL || 'https://mailreader.applywizz.ai/';
   const url = `${connectorUrl.replace(/\/+$/, '')}/api/zoho/ui/users`;
   log.info(`[Sandbox] 🌐 Fetching connected Zoho mailboxes from ${url}...`);
 

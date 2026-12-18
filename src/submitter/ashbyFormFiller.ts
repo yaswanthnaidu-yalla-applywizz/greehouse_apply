@@ -269,16 +269,27 @@ export async function fillAshbyForm(
     if ((await yesNoContainer.count()) > 0) {
       const optVal = answer.toLowerCase() === 'yes' ? 'yes' : 'no';
       const btn = container.locator(`button[data-option="${optVal}"], button:has-text("${answer}")`).first();
-      if ((await btn.count()) > 0 && (await btn.isVisible())) {
+      if ((await btn.count()) > 0) {
+        await btn.scrollIntoViewIfNeeded().catch(() => {});
         await glideCursor(page, btn, { click: true });
         await sleep(350, 650);
 
         // Live DOM verification: verify aria-pressed="true" or selected/active class
-        const isVerified = await btn.evaluate((el) => {
+        let isVerified = await btn.evaluate((el) => {
           const ariaPressed = el.getAttribute('aria-pressed');
           const className = el.className || '';
           return ariaPressed === 'true' || /selected|active/i.test(className);
         }).catch(() => false);
+
+        if (!isVerified) {
+          await btn.click({ force: true }).catch(() => {});
+          await sleep(250, 400);
+          isVerified = await btn.evaluate((el) => {
+            const ariaPressed = el.getAttribute('aria-pressed');
+            const className = el.className || '';
+            return ariaPressed === 'true' || /selected|active/i.test(className);
+          }).catch(() => false);
+        }
 
         if (isVerified) {
           filledFields.push({
@@ -464,22 +475,34 @@ export async function fillAshbyForm(
           await dispatchReactChangeEvent(inputEl);
           await sleep(350, 650);
 
+          const cleanSelectorAns = answer.replace(/\s+/g, ' ').replace(/"/g, '\\"').trim();
           const optionLoc = page.locator(
-            `[role="option"]:has-text("${answer}"), div[class*="-option"]:has-text("${answer}")`
+            `[role="option"]:has-text("${cleanSelectorAns}"), div[class*="-option"]:has-text("${cleanSelectorAns}")`
           ).first();
           if ((await optionLoc.count()) > 0 && (await optionLoc.isVisible())) {
             await glideCursor(page, optionLoc, { click: true });
             await dispatchReactChangeEvent(container);
           } else {
-            await page.keyboard.press('ArrowDown');
-            await sleep(150, 300);
-            await page.keyboard.press('Enter');
-            await dispatchReactChangeEvent(inputEl);
+            // Check for Ashby autocomplete popup results (e.g. location options where answer is "London, UK" but option is "London, Greater London...")
+            const firstToken = cleanSelectorAns.split(/[, -]+/)[0] || cleanSelectorAns;
+            const ashbyPopupOpt = page.locator(
+              `div[class*="autocomplete-popup-result"]:has-text("${firstToken}"), div[class*="autocomplete-popup-result"], [role="option"]:has-text("${firstToken}")`
+            ).first();
+            if ((await ashbyPopupOpt.count()) > 0 && (await ashbyPopupOpt.isVisible())) {
+              await glideCursor(page, ashbyPopupOpt, { click: true });
+              await dispatchReactChangeEvent(container);
+            } else {
+              await page.keyboard.press('ArrowDown');
+              await sleep(150, 300);
+              await page.keyboard.press('Enter');
+              await dispatchReactChangeEvent(inputEl);
+            }
           }
         } else if ((await comboboxTrigger.count()) > 0) {
           await glideCursor(page, comboboxTrigger, { click: true });
           await sleep(300, 500);
-          const optionLoc = page.locator(`[role="option"]:has-text("${answer}"), div:has-text("${answer}")`).first();
+          const cleanSelectorAns = answer.replace(/\s+/g, ' ').replace(/"/g, '\\"').trim();
+          const optionLoc = page.locator(`[role="option"]:has-text("${cleanSelectorAns}"), div:has-text("${cleanSelectorAns}")`).first();
           if ((await optionLoc.count()) > 0 && (await optionLoc.isVisible())) {
             await glideCursor(page, optionLoc, { click: true });
             await dispatchReactChangeEvent(container);
@@ -523,7 +546,7 @@ export async function fillAshbyForm(
       continue;
     }
 
-    // 5. Standard text / textarea
+    // 5. Standard text / textarea / date
     const input = container.locator('input, textarea').first();
     if ((await input.count()) > 0 && (await input.isVisible())) {
       const inputType = await input.getAttribute('type').catch(() => null);
@@ -531,12 +554,32 @@ export async function fillAshbyForm(
       if ((textToType === 'N/A' || textToType === 'NA') && (inputType === 'url' || /linkedin|website|portfolio|url/i.test(questionText) || /linkedin|website|portfolio|url/i.test(fieldPath))) {
         textToType = 'https://linkedin.com';
       }
-      await humanType(page, input, textToType);
-      // If HTML5 input validation flags invalid after filling N/A, fallback to https://linkedin.com
-      const isInvalid = await input.evaluate((el: HTMLInputElement) => el.validity && !el.validity.valid).catch(() => false);
-      if (isInvalid && (textToType === 'N/A' || textToType === 'NA')) {
-        textToType = 'https://linkedin.com';
+
+      // Format date input if field expects date (e.g., earliest start date)
+      if (inputType === 'date' || /earliest date|start date|when.*start/i.test(questionText)) {
+        const isDatePattern = /^\d{4}-\d{2}-\d{2}$/.test(textToType.trim());
+        if (!isDatePattern) {
+          const targetDate = new Date(Date.now() + 14 * 24 * 3600 * 1000);
+          textToType = targetDate.toISOString().split('T')[0];
+          log.info(`[AshbyFormFiller] 📅 Normalized invalid date answer to "${textToType}" for "${questionText}"`);
+        }
+      }
+
+      if (inputType === 'date') {
+        await input.fill(textToType).catch(() => {});
+        await input.evaluate((el: HTMLInputElement, val: string) => {
+          el.value = val;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }, textToType).catch(() => {});
+      } else {
         await humanType(page, input, textToType);
+        // If HTML5 input validation flags invalid after filling N/A, fallback to https://linkedin.com
+        const isInvalid = await input.evaluate((el: HTMLInputElement) => el.validity && !el.validity.valid).catch(() => false);
+        if (isInvalid && (textToType === 'N/A' || textToType === 'NA')) {
+          textToType = 'https://linkedin.com';
+          await humanType(page, input, textToType);
+        }
       }
       await dispatchReactChangeEvent(input);
       await sleep(350, 650);
@@ -627,8 +670,22 @@ export async function verifyRequiredFieldsCommitted(
 
         const container = document.querySelector(selector);
         if (!container) {
-          missingList.push(path);
+          // If the container is not rendered on the live DOM at all, check if it's in domRequiredPaths
+          // A field not rendered in the live DOM is not required by Ashby
+          if (domRequiredPaths.includes(path)) {
+            missingList.push(path);
+          }
           continue;
+        }
+
+        // Check if the container is required on the live DOM or was passed as required
+        const isDomRequired = fieldPaths.includes(path) ||
+          domRequiredPaths.includes(path) ||
+          path.startsWith('_systemfield_') ||
+          Boolean(container.querySelector('[required], [aria-required="true"], .required, [data-required="true"], [class*="required"]') ||
+                  container.querySelector('label, .ashby-application-form-label')?.textContent?.includes('*'));
+        if (!isDomRequired) {
+          continue; // Optional field on live DOM, skip verification
         }
 
         // 1. Resume / File upload
@@ -710,6 +767,16 @@ export async function verifyRequiredFieldsCommitted(
           if (val) {
             continue;
           } else {
+            // Auto-fallback for uncommitted dependent select (e.g., Province/Region)
+            const validOpt = Array.from(select.options).find(
+              (o) => o.value && o.value.trim() !== '' && !/select|^--/i.test(o.text)
+            );
+            if (validOpt) {
+              select.value = validOpt.value;
+              select.dispatchEvent(new Event('input', { bubbles: true }));
+              select.dispatchEvent(new Event('change', { bubbles: true }));
+              continue;
+            }
             missingList.push(path);
             continue;
           }

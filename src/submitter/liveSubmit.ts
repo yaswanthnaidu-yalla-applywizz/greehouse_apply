@@ -26,6 +26,7 @@ import {
   captureAndSaveEmailProof,
 } from './proofCapture.js';
 import { emailProofPoller } from './emailProofPoller.js';
+import { clickWithPersistedSubmissionIntent, recordSubmissionIntent } from '../db/applicationRecovery.js';
 import { findEmbeddedGreenhouseApplicationUrl } from '../scanner/playwrightScanner.js';
 import {
   activeSubmissions,
@@ -83,6 +84,7 @@ import { captureFailureDiagnostics } from './domFailureCapture.js';
 import { browserManager, type ManagedBrowser } from './browserManager.js';
 import { validateGreenhouseSubmission } from './greenhouseValidation.js';
 import { remediateUncommittedFields } from './realtimeRemediator.js';
+import { solveCaptchaIfPresent, toCaptchaErrorDetails, isCaptchaSolverEnabled } from './captcha/captchaSolver.js';
 
 const log = createLogger('Live Submit');
 const RESUMES_BUCKET = 'resumes';
@@ -96,17 +98,30 @@ function applicationRequiresResume(application: ApplicationRow): boolean {
 
 async function isResumeStorageObjectAvailable(storagePath: string | null | undefined): Promise<boolean> {
   if (!storagePath) return false;
+  const localPath = path.resolve(process.cwd(), 'resumes', path.basename(storagePath));
+  const hasLocal = fs.existsSync(localPath) && fs.statSync(localPath).size > 100;
+
   if (!isSupabaseConfigured()) {
-    const localPath = path.resolve(process.cwd(), 'resumes', path.basename(storagePath));
-    return fs.existsSync(localPath) && fs.statSync(localPath).size > 100;
+    return hasLocal;
   }
 
   try {
-    const objectPath = path.basename(storagePath);
+    const rawName = path.basename(storagePath);
+    const objectPath = rawName.replace(/[^\x20-\x7E]/g, '').trim() || rawName;
     const { data, error } = await getDbClient().storage.from(RESUMES_BUCKET).download(objectPath);
-    if (error || !data) return false;
-    return (await data.arrayBuffer()).byteLength > 100;
+    if (!error && data && (await data.arrayBuffer()).byteLength > 100) {
+      return true;
+    }
+    // If remote missing in bucket but local file exists in resumes/, sync it to Supabase
+    if (hasLocal) {
+      log.info(`[Live Submit] 📄 Syncing local resume to Supabase storage bucket: ${objectPath}`);
+      const fileBuffer = await fs.promises.readFile(localPath);
+      const { error: upErr } = await getDbClient().storage.from(RESUMES_BUCKET).upload(objectPath, fileBuffer, { upsert: true });
+      if (!upErr) return true;
+    }
+    return false;
   } catch (err: any) {
+    if (hasLocal) return true;
     log.warn(`[Live Submit] ⚠️ Resume storage probe failed: ${err.message}`);
     return false;
   }
@@ -173,6 +188,7 @@ export interface LiveSubmitOptions extends FormFillerOptions {
   confirmationTimeoutMs?: number;
   /** Target job posting URL */
   jobUrl?: string;
+  recordSubmissionIntentFn?: (id: string) => Promise<string>;
 }
 
 export interface LiveSubmitResult {
@@ -192,6 +208,7 @@ export interface LiveSubmitResult {
   summary?: FormFillSummary;
   submitClickedAt?: string | null;
   submitClicked?: boolean;
+  submissionIntentAttempted?: boolean;
   verificationFailure?: VerificationFailureDetails;
   telemetry?: AshbySubmissionTelemetry;
 }
@@ -823,7 +840,9 @@ export async function submitOtpToPausedSession(
           proof_failed_captured_at: failedCapturedAt,
           job_url: application.job_url,
         });
-      } catch {}
+      } catch (statusErr: unknown) {
+        log.error(`[Live Submit] Failed to update application ${application.id} status to OTP_REQUIRED:`, statusErr instanceof Error ? statusErr.message : String(statusErr));
+      }
     }
 
     return {
@@ -865,7 +884,9 @@ export async function submitOtpToPausedSession(
           proof_failed_captured_at: errCapturedAt,
           job_url: application.job_url,
         });
-      } catch {}
+      } catch (statusErr: unknown) {
+        log.error(`[Live Submit] Failed to update application ${application.id} status to OTP_REQUIRED (secondary):`, statusErr instanceof Error ? statusErr.message : String(statusErr));
+      }
     }
 
     return {
@@ -1011,6 +1032,8 @@ export async function executeFormFill(
     .filter(
       (result) =>
         result.isRequired === true &&
+        !result.domCommitted &&
+        !result.success &&
         (!result.valuePopulated || result.source === 'unresolved')
     )
     .map((result) => result.label);
@@ -1071,6 +1094,34 @@ export async function handlePostSubmitResponse(params: {
       `[Live Submit] 🚀 Submission responded successfully (urlChanged=${urlChanged}, url=${currentUrl}). Continuing to confirmation verification...`
     );
   } else {
+    const postSubmitCaptcha = await solveCaptchaIfPresent({
+      ats: 'greenhouse',
+      page,
+      allowPassive: true,
+    });
+
+    if (postSubmitCaptcha.status === 'solved') {
+      log.info('[Live Submit] 🛡️ CAPTCHA solved after submit; waiting for the site callback.');
+      await page.waitForTimeout(3000);
+    } else if (
+      postSubmitCaptcha.status !== 'not_present' &&
+      !(postSubmitCaptcha.status === 'unsupported' && postSubmitCaptcha.reason === 'capsolver_disabled')
+    ) {
+      // Do not transition to CAPTCHA_REQUIRED here; submit intent is already recorded.
+      log.warn(
+        `[Live Submit] ⚠️ Post-submit CAPTCHA not solved (${postSubmitCaptcha.status}: ${'reason' in postSubmitCaptcha ? postSubmitCaptcha.reason : 'n/a'}).`
+      );
+      if (application.id) {
+        await updateStatus(application.id, 'APPLYING', {
+          error_details: {
+            captcha: toCaptchaErrorDetails(postSubmitCaptcha, 'greenhouse'),
+            stage: 'POST_SUBMIT_CHALLENGE',
+          },
+          job_url: application.job_url,
+        }).catch(() => {});
+      }
+    }
+
     const otpField = await detectOTPField(page);
     if (otpField.found) {
       log.warn(
@@ -1338,7 +1389,7 @@ export async function handlePostSubmitResponse(params: {
   }
 
   if (application.id) {
-    await updateStatus(application.id, 'FAILED', {
+    await updateStatus(application.id, 'APPLYING', {
       error_message: errorMsg,
       error_details: errorDiagnostics,
       proof_failed_url: failedProof?.proofFailedUrl || failedProof?.url,
@@ -1352,6 +1403,7 @@ export async function handlePostSubmitResponse(params: {
       success: false,
       status: 'FAILED',
       applicationId,
+      submissionIntentAttempted: true,
       errorMessage: errorMsg,
       retryReason: isFormError && /Required field validation failed/i.test(errorMsg)
         ? 'UNRESOLVED_REQUIRED_FIELD'
@@ -1475,7 +1527,8 @@ export async function runLiveSubmit(
   let fillSummary: FormFillSummary | undefined;
   let keepSessionOpen = false;
   let screenshotCaptured = false;
-  let terminalStatus: 'APPLIED' | 'SKIPPED' | 'FILTERED_OUT' | 'OTP_REQUIRED' | 'EMAIL_PROOF_PENDING' | 'FAILED' | null = null;
+  let submissionIntentRecorded = false;
+  let terminalStatus: 'APPLIED' | 'SKIPPED' | 'FILTERED_OUT' | 'OTP_REQUIRED' | 'EMAIL_PROOF_PENDING' | 'CAPTCHA_REQUIRED' | 'FAILED' | null = null;
 
   try {
     try {
@@ -1592,26 +1645,70 @@ export async function runLiveSubmit(
       };
     }
 
-    // Check for blocking Cloudflare Turnstile / anti-bot challenge on page load
+    // Detect and attempt to solve any blocking Cloudflare Turnstile / anti-bot challenge on page load
     const turnstileFrame = page.locator(
       'iframe[title*="Cloudflare"]:has-text("Verify you are human"), iframe[src*="challenges.cloudflare.com"], div#challenge-stage'
     ).first();
-    if ((await turnstileFrame.count()) > 0 && (await turnstileFrame.isVisible().catch(() => false))) {
-      const skipReason = 'cloudflare_turnstile';
-      log.warn(`[Live Submit] 🛡️ Cloudflare Turnstile anti-bot challenge detected on ${targetUrl}. Marking SKIPPED.`);
+
+    const preflightCaptcha = await solveCaptchaIfPresent({
+      ats: 'greenhouse',
+      page,
+      allowPassive: true,
+    });
+
+    const legacyTurnstileVisible =
+      (await turnstileFrame.count()) > 0 && (await turnstileFrame.isVisible().catch(() => false));
+
+    if (preflightCaptcha.status === 'solved') {
+      log.info('[Live Submit] 🛡️ CAPTCHA solved during preflight; continuing.');
+    } else if (!isCaptchaSolverEnabled()) {
+      // Preserve today's behavior when the solver is off or has no key.
+      if (legacyTurnstileVisible) {
+        const skipReason = 'cloudflare_turnstile';
+        log.warn(`[Live Submit] 🛡️ Cloudflare Turnstile anti-bot challenge detected on ${targetUrl}. Marking SKIPPED.`);
+        if (application.id) {
+          await updateStatus(application.id, 'SKIPPED', {
+            error_message: 'Skipped due to Cloudflare Turnstile challenge block on job page',
+            error_details: { skipReason, stage: 'PREFLIGHT_CHALLENGE' },
+            job_url: application.job_url,
+          }).catch(() => {});
+        }
+        terminalStatus = 'SKIPPED';
+        return {
+          success: false,
+          status: 'SKIPPED',
+          applicationId,
+          errorMessage: 'Skipped: Cloudflare Turnstile anti-bot challenge detected',
+        };
+      }
+    } else if (
+      preflightCaptcha.status === 'failed' ||
+      preflightCaptcha.status === 'unsupported' ||
+      legacyTurnstileVisible
+    ) {
+      const errorMessage = 'CAPTCHA_REQUIRED: preflight challenge could not be solved';
+      const errorDetails = {
+        captcha: toCaptchaErrorDetails(preflightCaptcha, 'greenhouse'),
+        stage: 'PREFLIGHT_CHALLENGE',
+      };
+      const failedProof = await captureFailedScreenshot(page, application).catch(() => null);
       if (application.id) {
-        await updateStatus(application.id, 'SKIPPED', {
-          error_message: 'Skipped due to Cloudflare Turnstile challenge block on job page',
-          error_details: { skipReason, stage: 'PREFLIGHT_CHALLENGE' },
+        await updateStatus(application.id, 'CAPTCHA_REQUIRED', {
+          error_message: errorMessage,
+          error_details: errorDetails,
+          proof_failed_url: failedProof?.proofFailedUrl || failedProof?.url,
+          proof_failed_captured_at: failedProof?.proofFailedCapturedAt || failedProof?.capturedAt,
           job_url: application.job_url,
         }).catch(() => {});
       }
-      terminalStatus = 'SKIPPED';
+      terminalStatus = 'CAPTCHA_REQUIRED';
       return {
         success: false,
-        status: 'SKIPPED',
+        status: 'CAPTCHA_REQUIRED',
         applicationId,
-        errorMessage: 'Skipped: Cloudflare Turnstile anti-bot challenge detected',
+        errorMessage,
+        proofFailedUrl: failedProof?.proofFailedUrl || failedProof?.url,
+        proofFailedCapturedAt: failedProof?.proofFailedCapturedAt || failedProof?.capturedAt,
       };
     }
 
@@ -1762,6 +1859,42 @@ export async function runLiveSubmit(
       };
     }
 
+    const preClickCaptcha = await solveCaptchaIfPresent({
+      ats: 'greenhouse',
+      page,
+      allowPassive: true,
+    });
+
+    if (
+      preClickCaptcha.status === 'failed' ||
+      (preClickCaptcha.status === 'unsupported' && preClickCaptcha.reason !== 'capsolver_disabled')
+    ) {
+      const errorMessage = 'CAPTCHA_REQUIRED: challenge blocked the submit click';
+      const errorDetails = {
+        captcha: toCaptchaErrorDetails(preClickCaptcha, 'greenhouse'),
+        stage: 'PRE_SUBMIT_CLICK',
+      };
+      const failedProof = await captureFailedScreenshot(page, application).catch(() => null);
+      if (application.id) {
+        await updateStatus(application.id, 'CAPTCHA_REQUIRED', {
+          error_message: errorMessage,
+          error_details: errorDetails,
+          proof_failed_url: failedProof?.proofFailedUrl || failedProof?.url,
+          proof_failed_captured_at: failedProof?.proofFailedCapturedAt || failedProof?.capturedAt,
+          job_url: application.job_url,
+        }).catch(() => {});
+      }
+      terminalStatus = 'CAPTCHA_REQUIRED';
+      return {
+        success: false,
+        status: 'CAPTCHA_REQUIRED',
+        applicationId,
+        errorMessage,
+        proofFailedUrl: failedProof?.proofFailedUrl || failedProof?.url,
+        proofFailedCapturedAt: failedProof?.proofFailedCapturedAt || failedProof?.capturedAt,
+      };
+    }
+
     const preSubmitUrl = page.url();
 
     const submitSelectors = getGreenhouseSubmitButtonSelectors();
@@ -1772,11 +1905,16 @@ export async function runLiveSubmit(
       if ((await btn.count()) > 0 && (await btn.isVisible())) {
         log.info(`[Live Submit] 🖱️ Clicking submit button (${sel})...`);
         await dismissCookieBannersIfPresent(page);
-        await btn.click({ timeout: 5000 }).catch(async () => {
-          log.warn(`[Live Submit] Standard click failed on ${sel}, retrying with force: true`);
-          await dismissCookieBannersIfPresent(page);
-          await btn.click({ force: true, timeout: 3000 });
-        });
+        if (!application.id) throw new Error('Cannot submit without a persisted application id for crash recovery.');
+        await clickWithPersistedSubmissionIntent(
+          () => (options.recordSubmissionIntentFn || recordSubmissionIntent)(application.id!),
+          async () => {
+            // A click timeout can happen after the ATS received the submit event.
+            // Do not issue a second final-submit click when its outcome is uncertain.
+            await btn.click({ timeout: 5000 });
+          },
+          () => { submissionIntentRecorded = true; }
+        );
         submitClicked = true;
         break;
       }
@@ -1849,7 +1987,7 @@ export async function runLiveSubmit(
     keepSessionOpen = postSubmit.keepSessionOpen;
     screenshotCaptured = postSubmit.screenshotCaptured;
     terminalStatus = (postSubmit.result.status as any) || 'FAILED';
-    return postSubmit.result;
+    return { ...postSubmit.result, submissionIntentAttempted: submissionIntentRecorded };
   } catch (err: any) {
     terminalStatus = 'FAILED';
     const isTimeout = /time.*out/i.test(err.message || '');
@@ -1896,20 +2034,23 @@ export async function runLiveSubmit(
 
     if (application.id) {
       try {
-        await updateStatus(application.id, 'FAILED', {
+        await updateStatus(application.id, submissionIntentRecorded ? 'APPLYING' : 'FAILED', {
           error_message: finalErrMsg,
           error_details: errorDiagnostics,
           proof_failed_url: failedProof?.proofFailedUrl || failedProof?.url,
           proof_failed_captured_at: failedProof?.proofFailedCapturedAt || failedProof?.capturedAt,
           job_url: application.job_url,
         });
-      } catch {}
+      } catch (statusErr: unknown) {
+        log.error(`[Live Submit] Failed to persist terminal FAILED status for application ${application.id}:`, statusErr instanceof Error ? statusErr.message : String(statusErr));
+      }
     }
 
     return {
       success: false,
       status: 'FAILED',
       applicationId,
+      submissionIntentAttempted: submissionIntentRecorded,
       errorMessage: finalErrMsg,
       summary: fillSummary,
       proofFailedUrl: failedProof?.proofFailedUrl || failedProof?.url,
@@ -1926,7 +2067,7 @@ export async function runLiveSubmit(
             const targetAppId = application.id || application.applywizz_id;
             if (targetAppId) {
               const preCloseDiag = await captureFailureDiagnostics(page).catch(() => null);
-              await updateStatus(targetAppId, 'FAILED', {
+              await updateStatus(targetAppId, submissionIntentRecorded ? 'APPLYING' : 'FAILED', {
                 error_details: preCloseDiag,
                 proof_failed_url: failed.proofFailedUrl || failed.url,
                 proof_failed_captured_at: failed.proofFailedCapturedAt || failed.capturedAt,

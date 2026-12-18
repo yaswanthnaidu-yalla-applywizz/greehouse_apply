@@ -17,6 +17,7 @@ import { browserManager } from './browserManager.js';
 import {
   buildAshbyProxyConfig,
   verifyProxyPreflight,
+  type ProxyConfig,
 } from './ashbyProxy.js';
 import { preflightFallback } from './ashbySubmit.js';
 import { downloadResumeTempFile, isDemoResumeApplywizzId } from '../db/storage.js';
@@ -28,8 +29,10 @@ import { createLogger } from '../utils/logger.js';
 import { toLeverApplicationUrl } from '../scanner/atsDetector.js';
 import { matchChoiceOption } from '../utils/choiceOptions.js';
 import { observeAtsVerification, type VerificationObservation, isVerificationResource } from './atsVerification.js';
+import { solveCaptchaIfPresent } from './captcha/captchaSolver.js';
 import { humanType as sharedHumanType, pauseBetweenFields as sharedPauseBetweenFields } from './humanCadence.js';
 import { updateStatus } from '../db/applications/crud.js';
+import { clickWithPersistedSubmissionIntent, recordSubmissionIntent } from '../db/applicationRecovery.js';
 import { uploadFailedScreenshot } from '../db/storage.js';
 import { emitFailureDiagnostic } from '../utils/failureDiagnostics.js';
 
@@ -45,6 +48,7 @@ export interface LeverSubmitOptions {
   useProxy?: boolean;
   onTelemetry?: (telemetry: LeverSubmissionTelemetry) => void;
   preloadedResumePath?: string;
+  recordSubmissionIntentFn?: (id: string) => Promise<string>;
 }
 
 export interface LeverSubmitResult {
@@ -56,6 +60,7 @@ export interface LeverSubmitResult {
   verificationFailure?: VerificationFailureDetails;
   submitClicked: boolean;
   submitClickedAt: string | null;
+  submissionIntentAttempted?: boolean;
   hcaptchaDetected: boolean;
   hcaptchaSilentPass: boolean;
   challengeType: 'none' | 'hcaptcha' | 'cloudflare' | 'unknown';
@@ -68,6 +73,7 @@ export interface WaitForLeverSubmitOutcomeOptions {
   timeoutMs?: number;
   pollIntervalMs?: number;
   baseline?: LeverSubmitOutcomeBaseline;
+  proxy?: ProxyConfig;
 }
 
 export interface LeverSubmitOutcomeBaseline {
@@ -116,6 +122,24 @@ function hasNewReceipt(currentTexts: string[], baselineTexts: string[]): boolean
  * Waits for affirmative browser evidence that Lever accepted the application.
  * A verification token is only frontend widget state and is never confirmation.
  */
+async function ensureNoLeverChallenge(page: Page, stage: string, proxy?: ProxyConfig): Promise<void> {
+  let verification = await observeAtsVerification(page, 'lever');
+  if (verification.kind !== 'interactive' && verification.kind !== 'widget_error') return;
+
+  const solved = await solveCaptchaIfPresent({
+    ats: 'lever',
+    page,
+    proxy,
+    allowPassive: false,
+  });
+  if (solved.status === 'solved') {
+    verification = await observeAtsVerification(page, 'lever');
+    if (verification.kind !== 'interactive' && verification.kind !== 'widget_error') return;
+  }
+
+  throw verificationError(verification, stage);
+}
+
 export async function waitForLeverSubmitOutcome(
   page: Page,
   options: WaitForLeverSubmitOutcomeOptions = {}
@@ -142,7 +166,20 @@ export async function waitForLeverSubmitOutcome(
     const currentReceiptTexts = await getVisibleLeverReceiptTexts(page);
     if (hasNewReceipt(currentReceiptTexts, baseline.visibleReceiptTexts)) return 'confirmed';
 
-    if ((await observeAtsVerification(page, 'lever')).kind === 'interactive') return 'challenge';
+    const observation = await observeAtsVerification(page, 'lever');
+    if (observation.kind === 'interactive') {
+      const solved = await solveCaptchaIfPresent({
+        ats: 'lever',
+        page,
+        proxy: options.proxy,
+        allowPassive: false,
+      });
+      if (solved.status === 'solved') {
+        await page.waitForTimeout(1500);
+        continue;
+      }
+      return 'challenge';
+    }
 
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) break;
@@ -531,8 +568,10 @@ export async function executeLeverSubmit(options: LeverSubmitOptions): Promise<L
   let context: BrowserContext | null = null;
   let page: Page | null = null;
   let submitClicked = false;
+  let submissionIntentAttempted = false;
   let submitClickedAt: string | null = null;
   let failureScreenshot: Buffer | undefined;
+  let solverProxy: ProxyConfig | undefined;
 
   try {
     // 1. Proxy resolution
@@ -541,6 +580,7 @@ export async function executeLeverSubmit(options: LeverSubmitOptions): Promise<L
       options.onTelemetry?.(telemetry);
 
       const proxyOpts = buildAshbyProxyConfig(profile);
+      solverProxy = proxyOpts;
       context = await browserManager.createSterileContext(managedBrowser.browser, {
         proxy: proxyOpts ? { server: proxyOpts.server, username: proxyOpts.username, password: proxyOpts.password } : undefined,
       });
@@ -556,6 +596,7 @@ export async function executeLeverSubmit(options: LeverSubmitOptions): Promise<L
           releaseCurrent: async () => { await context?.close().catch(() => {}); },
           acquireFallback: async () => {
             const apifyOpts = buildAshbyProxyConfig(profile, { provider: 'apify' });
+            solverProxy = apifyOpts;
             context = await browserManager.createSterileContext(managedBrowser.browser, {
               proxy: apifyOpts ? { server: apifyOpts.server, username: apifyOpts.username, password: apifyOpts.password } : undefined,
             });
@@ -606,8 +647,7 @@ export async function executeLeverSubmit(options: LeverSubmitOptions): Promise<L
     telemetry.stage = 'FORM_MOUNTED';
     options.onTelemetry?.(telemetry);
     await page.waitForSelector('form#application-form, #btn-submit', { timeout: 15000 });
-    const mountVerification = await observeAtsVerification(page, 'lever');
-    if (mountVerification.kind === 'interactive' || mountVerification.kind === 'widget_error') throw verificationError(mountVerification, 'FORM_MOUNTED');
+    await ensureNoLeverChallenge(page, 'FORM_MOUNTED', solverProxy);
 
     // 4. Fill form (humanized typing and 1-2s field gaps)
     telemetry.stage = 'FIELDS_FILLED';
@@ -643,8 +683,7 @@ export async function executeLeverSubmit(options: LeverSubmitOptions): Promise<L
     // 5.5 Pre-submit hesitation delay (3.5s)
     await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' })).catch(() => {});
     await page.waitForTimeout(3500);
-    const preApplyVerification = await observeAtsVerification(page, 'lever');
-    if (preApplyVerification.kind === 'interactive' || preApplyVerification.kind === 'widget_error') throw verificationError(preApplyVerification, 'PRE_SUBMIT');
+    await ensureNoLeverChallenge(page, 'PRE_SUBMIT', solverProxy);
 
     // 6. Submit click
     telemetry.stage = 'SUBMIT_CLICKED';
@@ -653,15 +692,24 @@ export async function executeLeverSubmit(options: LeverSubmitOptions): Promise<L
     const outcomeBaseline = await captureLeverSubmitOutcomeBaseline(page);
     // Record intent before invoking the one permitted Apply click. If click throws,
     // the catch result still records that submission may have reached the page.
-    submitClicked = true;
-    submitClickedAt = new Date().toISOString();
-    telemetry.submitClickedAt = submitClickedAt;
-    options.onTelemetry?.(telemetry);
-    await submitBtn.click({ timeout: 5000 });
+    if (!application.id) throw new Error('Cannot submit without a persisted application id for crash recovery.');
+    await clickWithPersistedSubmissionIntent(
+      () => (options.recordSubmissionIntentFn || recordSubmissionIntent)(application.id!),
+      async () => {
+        submitClicked = true;
+        options.onTelemetry?.(telemetry);
+        await submitBtn.click({ timeout: 5000 });
+      },
+      () => { submissionIntentAttempted = true; },
+      (intentAt) => {
+        submitClickedAt = intentAt;
+        telemetry.submitClickedAt = intentAt;
+      }
+    );
 
     // 7. Telemetry & bounded completion evaluation
     telemetry.stage = 'HCAPTCHA_EVALUATED';
-    const outcome = await waitForLeverSubmitOutcome(page, { baseline: outcomeBaseline });
+    const outcome = await waitForLeverSubmitOutcome(page, { baseline: outcomeBaseline, proxy: solverProxy });
 
     if (outcome === 'confirmed') {
       telemetry.stage = 'CONFIRMED';
@@ -696,6 +744,7 @@ export async function executeLeverSubmit(options: LeverSubmitOptions): Promise<L
           : {}),
       submitClicked,
       submitClickedAt,
+      submissionIntentAttempted,
       hcaptchaDetected: hasHcaptcha,
       hcaptchaSilentPass: Boolean(telemetry.hcaptchaSilentPass),
       challengeType: telemetry.challengeType || 'none',
@@ -720,6 +769,7 @@ export async function executeLeverSubmit(options: LeverSubmitOptions): Promise<L
       failureScreenshot,
       submitClicked,
       submitClickedAt,
+      submissionIntentAttempted,
       hcaptchaDetected: Boolean(telemetry.hcaptchaDetected),
       hcaptchaSilentPass: false,
       challengeType: 'none',
@@ -737,6 +787,7 @@ export async function submitLeverApplication(
     headless?: boolean;
     preloadedResumePath?: string;
     updateStatusFn?: (id: string, status: any, extra?: any) => Promise<any>;
+    recordSubmissionIntentFn?: (id: string) => Promise<string>;
   } = {}
 ): Promise<LiveSubmitResult> {
   const applicationId = application.id || application.applywizz_id;
@@ -766,6 +817,7 @@ export async function submitLeverApplication(
       profile,
       headless: options.headless,
       preloadedResumePath: localResumePath,
+      recordSubmissionIntentFn: options.recordSubmissionIntentFn,
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'Lever submission failed.';
@@ -782,7 +834,11 @@ export async function submitLeverApplication(
     };
   } finally {
     if (shouldCleanupResume && localResumePath && fs.existsSync(localResumePath)) {
-      try { fs.unlinkSync(localResumePath); } catch {}
+      try {
+        fs.unlinkSync(localResumePath);
+      } catch (unlinkErr: unknown) {
+        log.warn(`[LeverSubmit] Failed to unlink temp resume ${localResumePath}:`, unlinkErr instanceof Error ? unlinkErr.message : String(unlinkErr));
+      }
     }
   }
 
@@ -793,6 +849,7 @@ export async function submitLeverApplication(
     errorMessage: result.error,
     submitClicked: result.submitClicked,
     submitClickedAt: result.submitClickedAt,
+    submissionIntentAttempted: result.submissionIntentAttempted,
     retryReason: null,
     verificationFailure: result.verificationFailure,
   };
@@ -851,7 +908,7 @@ export async function submitLeverApplication(
   }
   let terminalResult = { ...baseResult, proofFailedUrl };
   try {
-    const persisted = await statusUpdater(applicationId, result.success ? 'APPLIED' : 'FAILED', {
+    const persisted = await statusUpdater(applicationId, result.success ? 'APPLIED' : result.submissionIntentAttempted ? 'APPLYING' : 'FAILED', {
       ...(result.success ? {} : { error_message: result.error || 'Lever submission failed.' }),
       ...(proofFailedUrl ? { proof_failed_url: proofFailedUrl, proof_failed_captured_at: new Date().toISOString() } : {}),
       error_details: errorDetails,

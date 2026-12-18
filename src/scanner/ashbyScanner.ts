@@ -154,12 +154,23 @@ export async function extractAshbyFieldsFromPage(
     const pageText = await page.evaluate(() => (document.body ? document.body.innerText : '')).catch(() => '');
     isExplicitlyClosed = /404|no longer available|position has been filled|job (?:not found|is closed|has ended)|no longer accepting/i.test(pageText);
     if (!isExplicitlyClosed) {
-      // Attempt clicking visible "Application" or "Apply" button / tab
+      // Attempt only a visible, non-submit "Application" or "Apply" tab/control.
       const clickedTab = await page.evaluate(() => {
         const candidates = Array.from(document.querySelectorAll('button, a, [role="tab"], [role="button"]'));
         const tab = candidates.find((el) => {
-          const t = (el.textContent || '').trim().toLowerCase();
-          return t === 'application' || t === 'apply' || t === 'apply now' || t === 'apply for this job' || t.startsWith('apply for');
+          const element = el as HTMLElement;
+          const text = (element.innerText || element.getAttribute('aria-label') || '').trim().toLowerCase();
+          const style = window.getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          const visible = element.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ??
+            (style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0);
+          const submitControl = element instanceof HTMLButtonElement &&
+            (element.getAttribute('type')?.toLowerCase() === 'submit' || (!element.hasAttribute('type') && !!element.form));
+          const safeAnchor = !(element instanceof HTMLAnchorElement) ||
+            new URL(element.href, location.href).origin === location.origin;
+          const recognized = text === 'application' || text === 'apply' || text === 'apply now' ||
+            text === 'apply for this job' || text === 'apply for this position' || text.startsWith('apply for ');
+          return visible && !submitControl && safeAnchor && recognized;
         });
         if (tab) {
           (tab as HTMLElement).click();

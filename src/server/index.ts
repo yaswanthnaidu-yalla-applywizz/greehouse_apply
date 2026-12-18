@@ -43,6 +43,7 @@ import { upsertIngestRun } from '../db/ingestRuns.js';
 import { config } from '../config/env.js';
 import { applicationsRouter } from './routes/applications.js';
 import { submissionsRouter } from './routes/submissions.js';
+import { assistantRouter } from './routes/assistant.js';
 import { startFailureDiagnosticsRetention } from '../services/failureDiagnosticsRetention.js';
 import { startExecutiveDailyReportScheduler } from '../services/executiveDailyReport.js';
 import { authRouter, isUserAdmin, resolveRole } from './routes/auth.js';
@@ -52,6 +53,7 @@ import { managerRouter } from './routes/manager.js';
 import { reviewsRouter } from './routes/reviews.js';
 import { adminDashboardRouter } from './routes/adminDashboard.js';
 import { devDashboardRouter } from './routes/devDashboard.js';
+import { scraperRouter } from './routes/scraper.js';
 import { wsManager } from './ws.js';
 import { requireAuth, type AuthenticatedRequest } from './middleware/auth.js';
 import {
@@ -96,6 +98,7 @@ import { isSandboxMode } from '../db/sandboxClient.js';
 import { isValidCsvUploadObjectName } from '../candidate/csvUploadValidation.js';
 import { SubmissionQueueDaemon } from '../submitter/queueWorker.js';
 import { emailProofWorkerPool } from '../submitter/emailProofWorkerPool.js';
+import { createServerCleanup } from './serverCleanup.js';
 import {
   demoApplication,
   demoSegment,
@@ -512,6 +515,9 @@ export function createServer(outputDir: string = config.OUTPUT_DIR): express.App
   // Auth routes (public)
   app.use('/api/auth', authRouter);
 
+  // Durable assistant runs and owner-scoped chat events.
+  app.use('/api/assistant', assistantRouter);
+
   // Applications, field patch, dry-run, and submission routes (protected)
   app.use('/api/applications', ...operatorApiGuard, submissionsRouter);
   app.use('/api/applications', ...operatorApiGuard, applicationsRouter);
@@ -541,6 +547,7 @@ export function createServer(outputDir: string = config.OUTPUT_DIR): express.App
     });
   });
   app.use('/api/dev', ...devApiGuard, devDashboardRouter);
+  app.use('/api/scraper', requireAuth, scraperRouter);
 
   function validateInternalSecret(req: Request, res: Response, next: NextFunction): void {
     const secret = process.env.INTERNAL_API_SECRET;
@@ -838,17 +845,18 @@ export function createServer(outputDir: string = config.OUTPUT_DIR): express.App
  * @returns Running HTTP server instance.
  */
 export function startServer(
-  port: number = process.env.PORT ? parseInt(process.env.PORT, 10) : (config.PORT || 3000)
+  port: number = process.env.PORT ? parseInt(process.env.PORT, 10) : (config.PORT || 3000),
+  host = '0.0.0.0'
 ): ReturnType<express.Application['listen']> {
   const isIngestOnly = config.INGEST_ONLY === 'true' || process.env.INGEST_ONLY === 'true';
   startFailureDiagnosticsRetention();
   startExecutiveDailyReportScheduler();
   const app = createServer();
 
-  const server = app.listen(port, '0.0.0.0', () => {
+  const server = app.listen(port, host, () => {
     if (isIngestOnly) {
       log.info('================================================================');
-      log.info(`  🟢 Greenhouse INGEST-ONLY Service Live on 0.0.0.0:${port}`);
+      log.info(`  🟢 Greenhouse INGEST-ONLY Service Live on ${host}:${port}`);
       log.info('================================================================');
       log.info(`• Mode:               INGEST_ONLY`);
       log.info(`• Health:             /api/health`);
@@ -863,9 +871,9 @@ export function startServer(
 
     wsManager.init(server);
     log.info('================================================================');
-    log.info(`  🟢 Greenhouse Operator REST API & Dashboard Live on 0.0.0.0:${port}`);
+    log.info(`  🟢 Greenhouse Operator REST API & Dashboard Live on ${host}:${port}`);
     log.info('================================================================');
-    log.info(`• URL:                http://0.0.0.0:${port}`);
+    log.info(`• URL:                http://${host}:${port}`);
     log.info(`• Candidate Stats:    /api/stats`);
     log.info(`• Candidate List:     /api/candidates`);
     log.info(`• Master Resumes:     /resumes/`);
@@ -919,16 +927,13 @@ export function startServer(
     void emailProofWorkerPool.start();
   });
 
-  const cleanup = async () => {
-    await emailProofWorkerPool.stop().catch(() => {});
-    otpResolutionService.stop();
-    await sweepStaleApplications().catch(() => {});
-    await browserManager.closeAll().catch(() => {});
-    if (process.env.ENABLE_QUEUE_WORKER === 'true') {
-      // Allow in-flight Playwright workers to finish
-      log.info('[Server] 🧹 Shutting down background queue daemon...');
-    }
-  };
+  const cleanup = createServerCleanup([
+    async () => { await getQueueDaemon()?.stop(); },
+    () => emailProofWorkerPool.stop(),
+    () => { otpResolutionService.stop(); },
+    () => sweepStaleApplications(),
+    () => browserManager.closeAll(),
+  ]);
   process.once('SIGINT', cleanup);
   process.once('SIGTERM', cleanup);
 

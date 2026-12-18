@@ -9,7 +9,8 @@ export const WORK_HISTORY_API_BASE_URL =
 
 export function getAuthenticatedCaEmail(req: Request): string | null {
   const user = (req as { user?: { email?: string; user_metadata?: { email?: string } } }).user;
-  const email = (user?.email || user?.user_metadata?.email || (req.headers && req.headers['x-user-email']) || '')
+  const testEmail = process.env.NODE_ENV === 'test' ? req.headers?.['x-user-email'] : undefined;
+  const email = (user?.email || user?.user_metadata?.email || testEmail || '')
     .toString()
     .trim()
     .toLowerCase();

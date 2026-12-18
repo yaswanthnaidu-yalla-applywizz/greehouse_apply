@@ -161,7 +161,7 @@ describe('Zoho Connected Filter & Backfill', () => {
 
     try {
       const { fetchConnectedEmails } = await import('../src/services/zohoConnectionCheck.js');
-      const emails = await fetchConnectedEmails('https://zoho-mail-reader.onrender.com');
+      const emails = await fetchConnectedEmails('https://mailreader.applywizz.ai');
       expect(emails.has('zoho.user@applywizard.ai')).toBe(true);
       expect(emails.has('gmail.user@applywizard.ai')).toBe(true);
       expect(emails.has('unconnected.zoho@applywizard.ai')).toBe(false);

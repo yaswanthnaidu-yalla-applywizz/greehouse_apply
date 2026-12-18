@@ -240,6 +240,21 @@ Run the unit test suite:
 npm run test:unit
 ```
 
+Run the isolated, headless page-adapter DOM tests with Playwright's bundled Chromium:
+
+```bash
+node --import tsx --test tests/autobotsPageAdapter.test.ts
+```
+
+To run the same tests with an installed Chrome or Microsoft Edge, set the test-only browser channel. The suite launches a fresh headless browser and does not use an existing browser profile.
+
+```powershell
+$env:AUTOBOTS_TEST_BROWSER_CHANNEL = 'chrome' # or 'msedge'
+node --import tsx --test tests/autobotsPageAdapter.test.ts
+```
+
+`AUTOBOTS_TEST_BROWSER_CHANNEL` accepts only `chrome` or `msedge`. If it is unset, Playwright uses its bundled Chromium.
+
 Run end-to-end integration tests:
 
 ```bash

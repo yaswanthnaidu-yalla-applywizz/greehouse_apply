@@ -15,6 +15,9 @@ import fs from 'fs';
 import { config } from '../config/env.js';
 import { readAndDeduplicateUrls } from './csvDeduplicator.js';
 import { PlaywrightScanner } from './playwrightScanner.js';
+import { AshbyScanner } from './ashbyScanner.js';
+import { LeverScanner } from './leverScanner.js';
+import { groupScanUrlsByAts, scanUrlsByAts } from './atsScanRouting.js';
 import { exportScannedJobs } from './exportScannedJobs.js';
 import { createLogger } from '../utils/logger.js';
 
@@ -87,9 +90,16 @@ export async function main(): Promise<void> {
 
     const urlsToScan = limit ? uniqueUrls.slice(0, limit) : uniqueUrls;
 
-    // 2. Scan URLs with Playwright Worker Pool
-    const scanner = new PlaywrightScanner({ workerPoolSize: workers });
-    const scannedTemplates = await scanner.scanUniqueUrls(urlsToScan);
+    // 2. Scan each supported ATS with its own worker pool.
+    const groups = groupScanUrlsByAts(urlsToScan);
+    if (groups.unsupportedLever.length > 0) {
+      log.warn(`[Runner] Skipping ${groups.unsupportedLever.length} unsupported Lever URL(s); only standard jobs.lever.co board URLs are routed to LeverScanner.`);
+    }
+    const { templates: scannedTemplates } = await scanUrlsByAts(urlsToScan, {
+      greenhouse: new PlaywrightScanner({ workerPoolSize: workers }),
+      ashby: new AshbyScanner({ workerPoolSize: workers }),
+      lever: new LeverScanner({ workerPoolSize: workers }),
+    });
 
     // 3. Export to JSON and CSV
     const exportResult = await exportScannedJobs(scannedTemplates, outputDir);
@@ -97,12 +107,16 @@ export async function main(): Promise<void> {
     const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
     const activeJobs = scannedTemplates.filter((t) => !t.isExpired).length;
     const expiredJobs = scannedTemplates.filter((t) => t.isExpired).length;
+    const greenhouseJobs = scannedTemplates.filter((t) => t.ats === 'greenhouse').length;
+    const ashbyJobs = scannedTemplates.filter((t) => t.ats === 'ashby').length;
+    const leverJobs = scannedTemplates.filter((t) => t.ats === 'lever').length;
 
     log.info('\n================================================================');
     log.info('  Branch 1 Scanner Run Completed');
     log.info('================================================================');
     log.info(`• Elapsed Time:    ${elapsedSec}s`);
     log.info(`• Total Scanned:   ${scannedTemplates.length}`);
+    log.info(`• ATS Counts:      Greenhouse ${greenhouseJobs}, Ashby ${ashbyJobs}, Lever ${leverJobs}`);
     log.info(`• Active Jobs:     ${activeJobs}`);
     log.info(`• Expired/404:     ${expiredJobs}`);
     log.info(`• Field CSV Rows:  ${exportResult.totalFieldRows}`);

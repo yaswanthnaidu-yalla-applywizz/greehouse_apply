@@ -58,4 +58,4 @@ RUN npm run build
 EXPOSE 3000
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["node", "dist/server/index.js"]
+CMD ["node", "dist/bootstrap.js"]

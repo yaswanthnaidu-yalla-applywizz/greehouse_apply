@@ -83,7 +83,9 @@ export async function ensureSupabaseProfile(
               resumeUrl = fetched.profile.resumeUrl?.trim();
               firstName = firstName || fetched.profile.firstName || '';
               lastName = lastName || fetched.profile.lastName || '';
-            } catch {}
+            } catch (fetchErr: unknown) {
+              log.warn(`[EnsureProfile] Outbound profile fetch failed for ${id}:`, fetchErr instanceof Error ? fetchErr.message : String(fetchErr));
+            }
           }
 
           if (resumeUrl) {
@@ -94,7 +96,9 @@ export async function ensureSupabaseProfile(
                 if (fs.statSync(localPath).size > 100) {
                   buffer = await fs.promises.readFile(localPath);
                 }
-              } catch {}
+              } catch (fetchErr: unknown) {
+              log.warn(`[EnsureProfile] Outbound profile fetch failed for ${id}:`, fetchErr instanceof Error ? fetchErr.message : String(fetchErr));
+            }
             }
             if (!buffer) {
               buffer = Buffer.from('%PDF-1.4 fresh resume placeholder for tests');

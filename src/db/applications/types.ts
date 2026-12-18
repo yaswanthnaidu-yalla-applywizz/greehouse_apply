@@ -15,7 +15,8 @@ export type ApplicationStatus =
   | 'OTP_REQUIRED'
   | 'EMAIL_PROOF_PENDING'
   | 'SKIPPED'
-  | 'FILTERED_OUT';
+  | 'FILTERED_OUT'
+  | 'CAPTCHA_REQUIRED';
 
 
 export type EmailProofStatus =
@@ -54,6 +55,7 @@ export const QUEUE_DONE_STATUSES: ApplicationStatus[] = [
   'OTP_REQUIRED',
   'EMAIL_PROOF_PENDING',
   'SKIPPED',
+  'CAPTCHA_REQUIRED',
 ];
 
 export const COMPLETED_STATUSES = IN_FLIGHT_STATUSES;
@@ -70,6 +72,7 @@ export const RESOLVE_STATUS_PRESERVE: ReadonlySet<ApplicationStatus> = new Set([
   'EMAIL_PROOF_PENDING',
   'DRY_RUN_COMPLETE',
   'EXPIRED',
+  'CAPTCHA_REQUIRED',
 ]);
 
 /** Existing statuses eligible for resolve-time auto-enqueue. */
@@ -209,6 +212,7 @@ export interface ApplicationRow {
   reviewed_at?: string | null;
   operator_approved_at?: string | null;
   submitted_at?: string | null;
+  submission_intent_at?: string | null;
   created_at?: string;
   updated_at?: string;
   csv_job_score?: number | null;

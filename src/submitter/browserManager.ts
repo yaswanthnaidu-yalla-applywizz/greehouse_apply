@@ -130,9 +130,13 @@ export class BrowserManager {
 
     try {
       if (managed.browser.isConnected()) {
-        await managed.browser.close().catch(() => {});
+        await managed.browser.close().catch((err: unknown) => {
+          log.warn(`[BrowserManager] Error during browser.close for ${browserId}:`, err instanceof Error ? err.message : String(err));
+        });
       }
-    } catch {}
+    } catch (err: unknown) {
+      log.warn(`[BrowserManager] Unexpected error releasing browser ${browserId}:`, err instanceof Error ? err.message : String(err));
+    }
 
     log.info(
       `[BrowserManager] 🏁 Released browser ${browserId} (active: ${this.activeBrowsers.size}/${this.maxConcurrentBrowsers})`
@@ -155,7 +159,9 @@ export class BrowserManager {
           if (m.browser.isConnected()) {
             await m.browser.close();
           }
-        } catch {}
+        } catch (err: unknown) {
+          log.warn('[BrowserManager] Error closing browser during closeAll:', err instanceof Error ? err.message : String(err));
+        }
       })
     );
   }

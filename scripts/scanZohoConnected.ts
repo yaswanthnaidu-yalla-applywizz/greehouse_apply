@@ -19,7 +19,7 @@ export interface ZohoConnectedScanResult {
   emails: string[];
 }
 
-const BASE_URL = process.env.ZOHO_CONNECTOR_URL || 'https://zoho-mail-reader.onrender.com/';
+const BASE_URL = process.env.ZOHO_CONNECTOR_URL || 'https://mailreader.applywizz.ai/';
 
 export async function runZohoConnectedScan(): Promise<ZohoConnectedScanResult> {
   const scannedAt = new Date().toISOString();

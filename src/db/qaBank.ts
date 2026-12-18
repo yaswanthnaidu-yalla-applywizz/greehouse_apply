@@ -5,7 +5,11 @@
 
 import fs from 'fs';
 import path from 'path';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { getDbClient, isSupabaseConfigured } from './client.js';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('QA Bank');
 
 export interface QABankRow {
   id?: string;
@@ -40,8 +44,8 @@ export async function getAnswer(
       if (!error && data) {
         return data as QABankRow;
       }
-    } catch (err: any) {
-      // Fall through to local fallback
+    } catch (err: unknown) {
+      log.warn('[QA Bank] Failed to fetch answer from Supabase:', err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -84,8 +88,8 @@ export async function upsertAnswer(entry: QABankRow): Promise<void> {
         throw new Error(error.message);
       }
       return;
-    } catch (err: any) {
-      // Fall through to local fallback
+    } catch (err: unknown) {
+      log.warn('[QA Bank] Failed to fetch answer from Supabase:', err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -113,6 +117,53 @@ export async function upsertAnswer(entry: QABankRow): Promise<void> {
   } catch {}
 }
 
+/** Upserts an answer to Supabase and fails unless the durable write is confirmed. */
+export async function upsertAnswerConfirmed(entry: QABankRow, client?: SupabaseClient): Promise<void> {
+  if (!client && !isSupabaseConfigured()) {
+    throw new Error('QA answer was not saved: Supabase is not configured.');
+  }
+
+  const supabase = client ?? getDbClient();
+  const { data, error } = await supabase
+    .from('gh_candidate_qa_bank')
+    .upsert({ ...entry, updated_at: new Date().toISOString() }, { onConflict: 'applywizz_id,question_fingerprint' })
+    .select('applywizz_id,question_fingerprint')
+    .maybeSingle();
+
+  if (error) throw new Error(`QA answer was not saved to Supabase: ${error.message}`);
+  if (!data?.applywizz_id || data.question_fingerprint !== entry.question_fingerprint) {
+    throw new Error('QA answer was not saved: Supabase did not confirm the upsert.');
+  }
+}
+
+/** Upserts only while the caller still owns the durable Wizard answer reservation. */
+export async function upsertReservedAnswerConfirmed(
+  entry: QABankRow,
+  reservation: { runId: string; ownerId: string; version: number },
+  client?: SupabaseClient,
+): Promise<void> {
+  if (!client && !isSupabaseConfigured()) {
+    throw new Error('QA answer was not saved: Supabase is not configured.');
+  }
+  const { data, error } = await (client ?? getDbClient()).rpc('assistant_save_reserved_answer', {
+    p_run_id: reservation.runId,
+    p_owner_id: reservation.ownerId,
+    p_expected_version: reservation.version,
+    p_fingerprint: entry.question_fingerprint,
+    p_question_label: entry.question_label,
+    p_field_type: entry.field_type,
+    p_answer: entry.value,
+  });
+  if (error) throw new Error(`QA answer was not saved to Supabase: ${error.message}`);
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row || typeof row !== 'object' ||
+      (row as Record<string, unknown>).applywizz_id !== entry.applywizz_id ||
+      (row as Record<string, unknown>).question_fingerprint !== entry.question_fingerprint ||
+      (row as Record<string, unknown>).value !== entry.value) {
+    throw new Error('QA answer was not saved: the Wizard answer reservation was no longer current.');
+  }
+}
+
 /**
  * Retrieves all stored QA answers for a candidate.
  */
@@ -129,8 +180,8 @@ export async function findAnswersByCandidate(applywizzId: string): Promise<QABan
       if (!error && data && data.length > 0) {
         return data as QABankRow[];
       }
-    } catch (err: any) {
-      // Fall through to local fallback
+    } catch (err: unknown) {
+      log.warn('[QA Bank] Failed to fetch answer from Supabase:', err instanceof Error ? err.message : String(err));
     }
   }
 

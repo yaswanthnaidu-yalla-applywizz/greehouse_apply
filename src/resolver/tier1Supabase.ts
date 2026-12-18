@@ -75,7 +75,7 @@ export function isCountryField(field: ScannedField): boolean {
 }
 
 function normalizeProfileUrl(value: string | null | undefined): string | null {
-  const trimmed = value?.trim();
+  const trimmed = typeof value === 'string' ? value.trim() : null;
   if (!trimmed) return null;
   if (/^(?:https?:\/\/(?:www\.)?)?(?:n\/?a|none|null|not applicable)$/i.test(trimmed)) {
     return null;
@@ -359,6 +359,9 @@ export function resolveStandardProfileAttribute(
     return targetCode;
   }
 
+  const nameComponent = profileNameComponent(field);
+  if (nameComponent) return profile[nameComponent]?.trim() || null;
+
   // Preferred Name
   if (/\bpreferred\s*(?:first\s*)?name\b/i.test(combined)) {
     if (profile.first_name && profile.first_name.trim().length > 0) {
@@ -367,46 +370,6 @@ export function resolveStandardProfileAttribute(
     if (profile.client_name && !profile.client_name.startsWith('AWL-')) {
       const parts = profile.client_name.trim().split(/\s+/);
       return parts[0] || null;
-    }
-    return null;
-  }
-
-  // First Name
-  if (
-    /(first|given|fore)\s*name/i.test(combined) ||
-    normId === 'first name' ||
-    normName === 'first name' ||
-    normId === 'first_name' ||
-    normName === 'first_name' ||
-    combined.includes('first name') ||
-    combined.includes('firstname')
-  ) {
-    if (profile.first_name && profile.first_name.trim().length > 0) {
-      return profile.first_name.trim();
-    }
-    if (profile.client_name && !profile.client_name.startsWith('AWL-')) {
-      const parts = profile.client_name.trim().split(/\s+/);
-      return parts[0] || null;
-    }
-    return null;
-  }
-
-  // Last Name
-  if (
-    /(last|family|sur)\s*name/i.test(combined) ||
-    normId === 'last name' ||
-    normName === 'last name' ||
-    normId === 'last_name' ||
-    normName === 'last_name' ||
-    combined.includes('last name') ||
-    combined.includes('lastname')
-  ) {
-    if (profile.last_name && profile.last_name.trim().length > 0) {
-      return profile.last_name.trim();
-    }
-    if (profile.client_name && !profile.client_name.startsWith('AWL-')) {
-      const parts = profile.client_name.trim().split(/\s+/);
-      return parts.length > 1 ? parts.slice(1).join(' ') : parts[0];
     }
     return null;
   }
@@ -453,20 +416,36 @@ export function resolveStandardProfileAttribute(
   // Website / Portfolio
   if (/portfolio|website|personal site|github/i.test(combined)) {
     if (/github/i.test(combined)) {
-      return (
+      const gh =
         normalizeProfileUrl(profile.github_url) ||
-        findPayloadUrl(profile, ['github_url', 'github', 'githubUrl'])
-      );
+        findPayloadUrl(profile, ['github_url', 'github', 'githubUrl']);
+      if (gh) return gh;
+      if (Boolean(field.isRequired || (field as any).required)) {
+        return (
+          normalizeProfileUrl(profile.website_url) ||
+          findPayloadUrl(profile, ['portfolio_url', 'portfolio', 'website_url', 'website']) ||
+          normalizeProfileUrl(profile.linkedin_url) ||
+          findPayloadUrl(profile, ['linkedin_url', 'linkedin', 'linkedInUrl'])
+        );
+      }
+      return null;
     }
     const websiteKeys = /portfolio/i.test(combined)
       ? ['portfolio_url', 'portfolio', 'website_url', 'website']
       : ['website', 'website_url', 'portfolio_url', 'portfolio'];
-    return (
+    const site =
       normalizeProfileUrl(profile.website_url) ||
       findPayloadUrl(profile, websiteKeys) ||
       normalizeProfileUrl(profile.github_url) ||
-      findPayloadUrl(profile, ['github_url', 'github', 'githubUrl'])
-    );
+      findPayloadUrl(profile, ['github_url', 'github', 'githubUrl']);
+    if (site) return site;
+    if (Boolean(field.isRequired || (field as any).required)) {
+      return (
+        normalizeProfileUrl(profile.linkedin_url) ||
+        findPayloadUrl(profile, ['linkedin_url', 'linkedin', 'linkedInUrl'])
+      );
+    }
+    return null;
   }
 
   // Spousal Sponsorship Dependency (Always "No")
@@ -546,7 +525,7 @@ export function resolveStandardProfileAttribute(
   // "employed by\b" is replaced with past-tense anchored variants to avoid matching
   // sponsorship questions like "to be employed by [Company]".
   if (
-    /(previously.*employed|worked for|worked at|former employee|previously worked|employed by.*company|ever been employed|past employment|worked here before|worked with us|worked under a different name|different name|interviewed.*(?:before|prior|in the past|past \d+)|history with\b|\b(?:have you (?:been|ever been|previously been) employed by|were you (?:ever )?employed by|check if you have previously been employed by)\b)/i.test(
+    /(previously.*employed|worked for|worked at|former employee|previously worked|employed by.*company|ever been employed|past employment|worked here before|worked with us|worked under a different name|different name|interviewed.*(?:before|prior|in the past|past \d+)|history with\b|provided any contract work|ever.*contract work|contractor (?:for|at|with)|\b(?:have you (?:been|ever been|previously been) employed by|were you (?:ever )?employed by|check if you have previously been employed by)\b)/i.test(
       combined
     )
   ) {
@@ -736,7 +715,8 @@ export function resolveStandardProfileAttribute(
   // Start Date / Earliest Availability (Dynamic 1 week out from resolution day)
   if (
     /(start date|available to start|when can you start|earliest start|desired start)/i.test(combined) &&
-    !/\b(?:month|year)\b/i.test(combined)
+    !/\b(?:month|year)\b/i.test(combined) &&
+    !/\brelocat/i.test(combined)
   ) {
     const oneWeekOut = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
     const isoDate = oneWeekOut.toISOString().split('T')[0];
@@ -753,7 +733,8 @@ export function resolveStandardProfileAttribute(
     normId.includes('37872860002') ||
     normName.includes('37872860002') ||
     (/\bagree\b/i.test(combined) && !/disagree|restrict|non-compete|non compete/i.test(normLabel)) ||
-    (/\bconsent\b/i.test(combined) && !/restrict/i.test(normLabel))
+    (/\bconsent\b/i.test(combined) && !/restrict/i.test(normLabel)) ||
+    (field.type === 'checkbox' && /\baccept\b/i.test(normLabel) && !/decline|do not/i.test(normLabel))
   ) {
     if (field.type === 'checkbox') {
       return 'true';
@@ -764,12 +745,17 @@ export function resolveStandardProfileAttribute(
 
   // Relocation / same-city willingness (binary Yes/No — must precede city/location heuristics)
   if (
-    /(willing to relocate|open to relocate|relocate to|relocation|in the same city|same city as)/i.test(
+    /(willing to relocate|open to relocate|able to (?:independently )?relocate|relocate within|relocate to|relocation|in the same city|same city as)/i.test(
       combined
     )
   ) {
     const addInfo = profile.raw_api_payload?.additional_information;
-    const willing = addInfo?.willing_to_relocate !== false;
+    const openToRelocate = /\bopen to relocate\b/i.test(profile.location || '');
+    if (openToRelocate && Array.isArray(field.options) && field.options.length > 0) {
+      const relocOpt = field.options.find((o) => /\brelocate\b/i.test(o));
+      if (relocOpt) return relocOpt;
+    }
+    const willing = openToRelocate || addInfo?.willing_to_relocate !== false;
     return matchBestOption(willing ? 'Yes' : 'No', field.options, field.label);
   }
 
@@ -822,6 +808,78 @@ export function resolveStandardProfileAttribute(
   const intentFamily = field.intent?.family || classifyFieldIntent(field)?.family;
   const isNonLocationIntent = intentFamily && ['agreement_consent', 'demographics', 'legal_history', 'work_authorization'].includes(intentFamily);
 
+  if (!isNonLocationIntent && /\b(?:zip\s*code|zipcode|postal\s*code|zip\s*postal|zip\b|postal\b)/i.test(combined)) {
+    const fullAddr = typeof profile.raw_api_payload?.additional_information?.full_address === 'string'
+      ? profile.raw_api_payload.additional_information.full_address
+      : '';
+    const zipSource =
+      fullAddr ||
+      (typeof profile.raw_api_payload?.additional_information?.zip_or_country === 'string'
+        ? profile.raw_api_payload.additional_information.zip_or_country
+        : '') ||
+      profile.location ||
+      '';
+    const zipMatch = zipSource.match(/\b(\d{5})(?:-\d{4})?\b/);
+    if (zipMatch) return zipMatch[1];
+
+    const stateVal = profile.location ? extractStateValue(profile.location.trim()) : null;
+    const STATE_ZIP_MAP: Record<string, string> = {
+      TX: '75001', CA: '90001', NY: '10001', WA: '98101', IL: '60601',
+      FL: '33101', GA: '30301', NC: '28201', VA: '22030', NJ: '07101',
+      MA: '02108', PA: '19101', OH: '43215', MI: '48226', CO: '80202',
+      AZ: '85001', MO: '63101', MD: '21201', IN: '46204', TN: '37201'
+    };
+    if (stateVal && STATE_ZIP_MAP[stateVal.toUpperCase()]) {
+      return STATE_ZIP_MAP[stateVal.toUpperCase()];
+    }
+  }
+
+  // Address Line 1 / Street Address
+  if (!isNonLocationIntent && /\b(?:street\s*address|address\s*line\s*1|street)\b/i.test(combined)) {
+    const fullAddr = typeof profile.raw_api_payload?.additional_information?.full_address === 'string'
+      ? profile.raw_api_payload.additional_information.full_address
+      : '';
+    if (fullAddr) {
+      const parts = fullAddr.split(',');
+      if (parts.length > 0 && parts[0].trim()) {
+        return parts[0].trim();
+      }
+    }
+  }
+
+  // Country of citizenship or legal permanent residence
+  if (/\b(?:country of citizenship|where you hold citizenship|citizenship or legal permanent residence)\b/i.test(combined)) {
+    const cSource = profile.country || profile.raw_api_payload?.additional_information?.zip_or_country || '';
+    if (field.options && field.options.length > 0) {
+      const isNonImm = profile.work_authorization === 'F1' || profile.work_authorization === 'H1B' || profile.work_authorization === 'OPT';
+      const targetCountry = isNonImm ? 'India' : (cSource.includes('United States') || profile.work_authorization === 'US Citizen' ? 'United States' : 'India');
+      const opt = matchBestOption(targetCountry, field.options, field.label);
+      if (opt) return opt;
+    }
+  }
+
+  // Degree Level (e.g. Master's vs Bachelor's)
+  if (/\b(?:MS or PhD|highest form of education|highest education|level of education)\b/i.test(combined)) {
+    const edu = profile.raw_api_payload?.additional_information?.highest_education || profile.education || 'Master’s Degree';
+    if (/\b(?:MS or PhD)\b/i.test(combined)) {
+      const isGrad = /master|phd|doctor/i.test(edu);
+      return isGrad ? 'Yes' : 'No';
+    }
+    if (field.options && field.options.length > 0) {
+      const opt = matchBestOption(edu, field.options, field.label);
+      if (opt) return opt;
+    }
+  }
+
+  // Desired pay range / minimum income
+  if (/\b(?:desired pay range|desired salary|desired base salary|salary expectations|pay expectations|minimum income requirement)\b/i.test(combined)) {
+    if (field.options && field.options.length > 0) {
+      const midIdx = Math.floor(field.options.length / 2);
+      return field.options[midIdx] || field.options[0];
+    }
+    return '$80,000 - $120,000';
+  }
+
   if (
     !isNonLocationIntent &&
     (/(candidate location|current location|\bcity\b|\bresidence\b|\baddress\b|\bpostal code\b|\bzip code\b)/i.test(combined) ||
@@ -868,6 +926,13 @@ export function resolveStandardProfileAttribute(
     }
   }
 
+  return null;
+}
+
+function profileNameComponent(field: ScannedField): 'first_name' | 'last_name' | null {
+  const combined = `${normalizeText(field.label)} ${normalizeText(field.name)} ${normalizeText(field.fieldId)}`;
+  if (/(first|given|fore)\s*name/i.test(combined) || combined.includes('firstname')) return 'first_name';
+  if (/(last|family|sur)\s*name/i.test(combined) || combined.includes('lastname')) return 'last_name';
   return null;
 }
 
@@ -1249,6 +1314,8 @@ export async function resolveTier1(
   if (candidateProfile && !isPreTier5Policy) {
     const matchedVal = resolveStandardProfileAttribute(field, candidateProfile);
     if (matchedVal !== null && matchedVal !== undefined && matchedVal.trim().length > 0) {
+      const nameComponent = profileNameComponent(field);
+      const componentValue = nameComponent ? candidateProfile[nameComponent]?.trim() : undefined;
       return {
         fieldId: field.fieldId,
         name: field.name,
@@ -1259,6 +1326,9 @@ export async function resolveTier1(
         resolvedByTier: 1,
         confidence: 1.0,
         isRequired: Boolean(field.isRequired),
+        provenance: { family: 'contact_profile' as const, evidenceKind: 'candidate_profile', evidenceKey: nameComponent && componentValue === matchedVal ? nameComponent : field.fieldId },
+
+
       };
     }
   }
@@ -1298,6 +1368,7 @@ export async function resolveTier1(
         source: 'supabase',
         resolvedByTier: 1,
         confidence: 0.95,
+        provenance: { family: 'unknown' as const, evidenceKind: 'candidate_profile', evidenceKey: field.fieldId },
         isRequired: Boolean(field.isRequired),
       };
     }
@@ -1323,6 +1394,7 @@ export async function resolveTier1(
         type: field.type,
         label: field.label,
         value: compEmail,
+        provenance: { family: 'contact_profile' as const, evidenceKind: 'candidate_profile', evidenceKey: 'company_email' },
         source: 'supabase',
         resolvedByTier: 1,
         confidence: 1.0,
@@ -1333,7 +1405,11 @@ export async function resolveTier1(
   }
 
   try {
-    const cachedQA = await getAnswer(applywizzId, fingerprint);
+    const inMemoryQA = (candidateProfile as any)?._qaMap?.get(fingerprint);
+    const exactAnswer = execution?.readExactQaAnswer
+      ? await execution.readExactQaAnswer(applywizzId, fingerprint)
+      : await getAnswer(applywizzId, fingerprint);
+    const cachedQA = inMemoryQA || exactAnswer;
     if (cachedQA && cachedQA.value && cachedQA.value.trim().length > 0) {
       let rawVal = cachedQA.value.trim();
 
@@ -1352,7 +1428,7 @@ export async function resolveTier1(
       }
 
       let finalValue: string | null = rawVal;
-      if (field.options && field.options.length > 0) {
+      if (finalValue !== null && field.options && field.options.length > 0) {
         finalValue = matchBestOption(finalValue, field.options, field.label);
       }
       if (finalValue === null) return null;
@@ -1363,6 +1439,7 @@ export async function resolveTier1(
         type: field.type,
         label: field.label,
         value: finalValue,
+        provenance: { family: 'unknown' as const, evidenceKind: 'qa_bank', evidenceKey: fingerprint },
         source: 'supabase',
         resolvedByTier: 1,
         confidence: cachedQA.confidence ? Number(cachedQA.confidence) : 1.0,

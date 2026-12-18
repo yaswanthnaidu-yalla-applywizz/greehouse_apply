@@ -1,0 +1,24 @@
+{
+  "name": "@applywizz/greenhouse-page-adapter",
+  "version": "1.0.1",
+  "private": true,
+  "description": "Versioned in-process Greenhouse native-control adapter for a caller-owned Playwright Page.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "peerDependencies": {
+    "playwright": "1.62.1"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/pageAdapter.d.ts",
+      "import": "./dist/pageAdapter.js"
+    },
+    "./contracts": {
+      "types": "./dist/contracts.d.ts",
+      "import": "./dist/contracts.js"
+    }
+  },
+  "files": ["dist"]
+}

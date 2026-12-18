@@ -86,7 +86,7 @@ export async function fetchGmailOtpViaApi(
     };
   }
 
-  const baseUrl = (config.ZOHO_CONNECTOR_URL || 'https://zoho-mail-reader.onrender.com/').replace(
+  const baseUrl = (config.ZOHO_CONNECTOR_URL || 'https://mailreader.applywizz.ai/').replace(
     /\/+$/,
     ''
   );
@@ -403,7 +403,7 @@ export async function queryGmailConfirmationEmail(
   const maxTimeIso = new Date(maxTimeMs).toISOString();
   const submissionTimeIso = new Date(submissionMs).toISOString();
 
-  const baseUrl = (config.ZOHO_CONNECTOR_URL || 'https://zoho-mail-reader.onrender.com/').replace(/\/+$/, '');
+  const baseUrl = (config.ZOHO_CONNECTOR_URL || 'https://mailreader.applywizz.ai/').replace(/\/+$/, '');
   const normCompany = normalizeCompanyName(companyName);
   const companyLower = companyName.toLowerCase();
 

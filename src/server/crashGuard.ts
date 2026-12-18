@@ -6,6 +6,12 @@
  */
 
 import { getDbClient } from '../db/client.js';
+import {
+  recoveryStatus,
+  updateRecoveryStatus,
+  type RecoveryApplicationRow,
+  type RecoveryStatus,
+} from '../db/applicationRecovery.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('CrashGuard');
@@ -62,13 +68,50 @@ export function handleUnhandledRejection(
 }
 
 export interface StaleSweepDeps {
-  fetchStale?: (cutoff: Date) => Promise<Array<{ id: string; status: string; updated_at: string }>>;
-  updateStatus?: (ids: string[], newStatus: string) => Promise<void>;
+  fetchStale?: (cutoff: Date) => Promise<RecoveryApplicationRow[]>;
+  /** Must only update the observed row if its status and recovery evidence still match. */
+  updateStatus?: (row: RecoveryApplicationRow, newStatus: RecoveryStatus) => Promise<boolean>;
+}
+
+async function recoverStaleRows(
+  rows: RecoveryApplicationRow[],
+  update: (row: RecoveryApplicationRow, status: RecoveryStatus) => Promise<boolean>
+): Promise<number> {
+  let queued = 0;
+  let proofPending = 0;
+  let held = 0;
+  let raced = 0;
+  let errors = 0;
+  for (const row of rows) {
+    const status = recoveryStatus(row);
+    if (!status) {
+      held += 1;
+      continue;
+    }
+    try {
+      if (await update(row, status)) {
+        if (status === 'QUEUED') queued += 1;
+        else proofPending += 1;
+      } else {
+        raced += 1;
+      }
+    } catch (err) {
+      errors += 1;
+      const message = err instanceof Error ? err.message : String(err);
+      log.warn(`[CrashGuard] Could not safely recover stale application ${row.id}: ${message}`);
+    }
+  }
+  if (rows.length > 0) {
+    log.info(
+      `[CrashGuard] Stale recovery: queued=${queued}, proof_pending=${proofPending}, held=${held}, raced=${raced}, errors=${errors}.`
+    );
+  }
+  return queued + proofPending;
 }
 
 /**
- * Sweeps stale in-flight applications (OTP_REQUIRED, APPLYING) that haven't been updated
- * in more than cutoffMs (default: 10 minutes) and resets them to QUEUED.
+ * Sweeps stale OTP_REQUIRED/APPLYING rows. Persisted web proof resumes email proof;
+ * submitted attempts without web proof are held to avoid duplicate submissions.
  */
 export async function sweepStaleApplications(
   deps?: StaleSweepDeps,
@@ -78,18 +121,14 @@ export async function sweepStaleApplications(
 
   if (deps?.fetchStale && deps?.updateStatus) {
     const staleApps = await deps.fetchStale(cutoff);
-    if (!staleApps || staleApps.length === 0) return 0;
-    const ids = staleApps.map((a) => a.id);
-    await deps.updateStatus(ids, 'QUEUED');
-    log.info(`[CrashGuard] Recovered ${ids.length} stale applications back to QUEUED.`);
-    return ids.length;
+    return recoverStaleRows(staleApps, deps.updateStatus);
   }
 
   try {
     const supabase = getDbClient();
     const { data, error } = await supabase
       .from('gh_candidate_applications')
-      .select('id, status, updated_at')
+      .select('id, status, updated_at, submitted_at, submission_intent_at, proof_web_url')
       .in('status', ['OTP_REQUIRED', 'APPLYING'])
       .lt('updated_at', cutoff.toISOString());
 
@@ -102,22 +141,9 @@ export async function sweepStaleApplications(
       return 0;
     }
 
-    const ids = data.map((row: { id: string }) => row.id);
-    const { error: updateError } = await supabase
-      .from('gh_candidate_applications')
-      .update({
-        status: 'QUEUED',
-        updated_at: new Date().toISOString(),
-      })
-      .in('id', ids);
-
-    if (updateError) {
-      log.error(`[CrashGuard] Failed to update stale applications: ${updateError.message}`);
-      return 0;
-    }
-
-    log.info(`[CrashGuard] Recovered ${ids.length} stale applications (OTP_REQUIRED/APPLYING >10m) back to QUEUED.`);
-    return ids.length;
+    return await recoverStaleRows(data as RecoveryApplicationRow[], (row, status) =>
+      updateRecoveryStatus(row, status, cutoff)
+    );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     log.error(`[CrashGuard] Stale application sweep error: ${msg}`);
