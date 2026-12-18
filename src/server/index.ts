@@ -94,6 +94,7 @@ import {
 } from '../db/client.js';
 import { getSupabaseKeyDiagnostics } from '../db/supabaseKeyDiagnostics.js';
 import { CSV_UPLOADS_BUCKET } from '../db/storage.js';
+import { isS3Configured, headS3Bucket, listS3Objects, buildS3ObjectKey } from '../db/s3Storage.js';
 import { isSandboxMode } from '../db/sandboxClient.js';
 import { isValidCsvUploadObjectName } from '../candidate/csvUploadValidation.js';
 import { SubmissionQueueDaemon } from '../submitter/queueWorker.js';
@@ -770,6 +771,18 @@ export function createServer(outputDir: string = config.OUTPUT_DIR): express.App
   app.get('/api/admin/supabase-storage-health', async (req: AuthenticatedRequest, res: Response) => {
     if (!isUserAdmin(req.user || getAuthenticatedCaEmail(req))) {
       res.status(403).json({ error: 'Forbidden: only admins can view storage health.' });
+      return;
+    }
+    if (isS3Configured()) {
+      const ok = await headS3Bucket();
+      const csvFiles = ok ? await listS3Objects(buildS3ObjectKey('gh_csv_uploads', ''), 10) : [];
+      res.json({
+        configured: true,
+        provider: 'aws_s3',
+        bucket: config.AWS_S3_BUCKET,
+        reachable: ok,
+        csvEntries: csvFiles.length,
+      });
       return;
     }
     if (!isSupabaseConfigured()) {

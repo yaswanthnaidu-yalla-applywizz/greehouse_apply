@@ -91,7 +91,7 @@ async function syncConnectedProfiles(connectedEmails: string[]): Promise<void> {
   const supabase = getDbClient();
   const allRowsFilter = '00000000-0000-0000-0000-000000000000';
   const { error: resetError } = await supabase
-    .from('profiles')
+    .from('gh_profiles')
     .update({ zoho_connected: false })
     .neq('id', allRowsFilter);
   if (resetError) {
@@ -101,7 +101,7 @@ async function syncConnectedProfiles(connectedEmails: string[]): Promise<void> {
   let connectedCount = 0;
   for (const email of connectedEmails) {
     const { count, error } = await supabase
-      .from('profiles')
+      .from('gh_profiles')
       .update({ zoho_connected: true }, { count: 'exact' })
       .eq('company_email', email);
     if (error) {

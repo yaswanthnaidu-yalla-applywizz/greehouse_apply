@@ -176,7 +176,7 @@ export async function assertSupabaseReady(): Promise<void> {
     );
   }
   try {
-    const { error } = await getDbClient().from('profiles').select('applywizz_id').limit(1);
+    const { error } = await getDbClient().from('gh_profiles').select('applywizz_id').limit(1);
     if (!error) return;
     if (isMissingTableError(error)) {
       haltWithDevAlert(

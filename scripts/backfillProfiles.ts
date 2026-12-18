@@ -44,7 +44,7 @@ async function fetchApplywizzIds(): Promise<string[]> {
   const ids: string[] = [];
   for (let from = 0; ; from += PROFILE_PAGE_SIZE) {
     const { data, error } = await getDbClient()
-      .from('profiles')
+      .from('gh_profiles')
       .select('applywizz_id')
       .range(from, from + PROFILE_PAGE_SIZE - 1);
     if (error) {

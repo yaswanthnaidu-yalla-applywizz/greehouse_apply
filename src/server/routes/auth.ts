@@ -878,13 +878,29 @@ authRouter.post('/logout', async (req: Request, res: Response): Promise<void> =>
   const token = authHeader.split(' ')[1];
 
   try {
+    const nativeDecoded = verifyUserJwt(token, config.JWT_SECRET);
+    if (nativeDecoded?.email) {
+      logAuthLogout(nativeDecoded.email);
+      void insertAuditEvent({
+        actorEmail: nativeDecoded.email,
+        actorRole: resolveRoleFromEmail(nativeDecoded.email),
+        action: 'logout',
+        targetType: 'user',
+        targetId: nativeDecoded.id,
+      });
+      res.json({ success: true });
+      return;
+    }
+
     if (!isSupabaseConfigured()) {
       res.json({ success: true });
       return;
     }
 
     const supabase = getDbClient();
-    const { data, error } = await supabase.auth.getUser(token);
+    const { data, error } = (supabase as any)?.auth?.getUser
+      ? await supabase.auth.getUser(token)
+      : { data: null, error: null };
 
     if (!error && data?.user?.email) {
       logAuthLogout(data.user.email);
@@ -917,13 +933,33 @@ authRouter.get('/me', async (req: Request, res: Response): Promise<void> => {
   const token = authHeader.split(' ')[1];
 
   try {
+    const nativeDecoded = verifyUserJwt(token, config.JWT_SECRET);
+    if (nativeDecoded?.email) {
+      const role = resolveEffectiveAppRole(nativeDecoded.email, nativeDecoded.role);
+      res.json({
+        valid: true,
+        user: {
+          id: nativeDecoded.id,
+          email: nativeDecoded.email,
+          role,
+        },
+        role,
+        homePath: homePathForRole(role),
+        isAdmin: role === 'dev' || role === 'admin',
+        isManager: role === 'manager',
+      });
+      return;
+    }
+
     if (!isSupabaseConfigured()) {
-      res.status(500).json({ error: 'Supabase is not configured on the server.' });
+      res.status(500).json({ error: 'Authentication is not configured on the server.' });
       return;
     }
 
     const supabase = getDbClient();
-    const { data, error } = await supabase.auth.getUser(token);
+    const { data, error } = (supabase as any)?.auth?.getUser
+      ? await supabase.auth.getUser(token)
+      : { data: null, error: new Error('Supabase auth not configured') };
 
     if (error || !data?.user) {
       res.status(401).json({ error: 'Invalid or expired session token.' });

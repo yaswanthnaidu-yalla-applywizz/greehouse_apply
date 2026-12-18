@@ -624,7 +624,7 @@ export class SandboxQueryBuilder {
       }
 
       // Default: SELECT
-      const hasProfilesEmbed = this.table === 'gh_candidate_applications' && this.selectColumns.includes('profiles');
+      const hasProfilesEmbed = this.table === 'gh_candidate_applications' && this.selectColumns.includes('gh_profiles');
       const isInnerJoin = hasProfilesEmbed && this.selectColumns.includes('!inner');
 
       let sql = '';

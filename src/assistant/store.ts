@@ -47,16 +47,16 @@ export function createAssistantStore(client: SupabaseClient = getDbClient()): As
     },
 
     async get(runId, ownerId) {
-      const { data, error } = await client.from('assistant_runs').select('*').eq('id', runId).eq('owner_id', ownerId).maybeSingle();
+      const { data, error } = await client.from('gh_assistant_runs').select('*').eq('id', runId).eq('owner_id', ownerId).maybeSingle();
       fail(error, 'read');
       return data ? toRun(data as DbRun) : null;
     },
 
     async listEvents(runId, ownerId, afterId = 0) {
-      const owned = await client.from('assistant_runs').select('id').eq('id', runId).eq('owner_id', ownerId).maybeSingle();
+      const owned = await client.from('gh_assistant_runs').select('id').eq('id', runId).eq('owner_id', ownerId).maybeSingle();
       fail(owned.error, 'read');
       if (!owned.data) return null;
-      const { data, error } = await client.from('assistant_run_events').select('*').eq('run_id', runId).gt('id', afterId).order('id', { ascending: true });
+      const { data, error } = await client.from('gh_assistant_run_events').select('*').eq('run_id', runId).gt('id', afterId).order('id', { ascending: true });
       fail(error, 'read events');
       return (data || []).map((row: any) => ({ id: Number(row.id), runId: row.run_id, actorId: row.actor_id, type: row.event_type, payload: row.payload, createdAt: row.created_at }));
     },

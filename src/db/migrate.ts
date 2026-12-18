@@ -28,7 +28,7 @@ export async function migrate(): Promise<MigrationResult> {
 
   const supabase = getDbClient();
   const tables = [
-    'profiles',
+    'gh_profiles',
     'gh_scanned_job_templates',
     'gh_candidate_qa_bank',
     'gh_candidate_applications',

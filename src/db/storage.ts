@@ -4,7 +4,18 @@ import os from 'os';
 import { getDbClient, isSupabaseConfigured } from './client.js';
 import { isSandboxMode } from './sandboxClient.js';
 import { getProfile } from './profiles.js';
-import { isS3Configured, uploadToS3 } from './s3Storage.js';
+import {
+  isS3Configured,
+  uploadToS3,
+  downloadFromS3,
+  getPresignedS3Url,
+  buildS3ObjectKey,
+  headS3Bucket,
+  headS3Object,
+  uploadToS3Key,
+  listS3Objects,
+  deleteS3Objects,
+} from './s3Storage.js';
 import config from '../config/env.js';
 import { createLogger } from '../utils/logger.js';
 import { resolveResumeDomain, buildResumeStorageFilename } from '../utils/resumeNaming.js';
@@ -72,7 +83,19 @@ export async function purgeResumesBucket(options?: {
   let deletedCount = 0;
   let clearedLocalCount = 0;
 
-  if (isSupabaseConfigured()) {
+  if (isS3Configured()) {
+    try {
+      const prefix = buildS3ObjectKey('gh_resumes', '');
+      const objects = await listS3Objects(prefix, 5000);
+      const keys = objects.map((o) => o.key);
+      if (keys.length > 0) {
+        deletedCount = await deleteS3Objects(keys);
+      }
+      log.info(`[Storage] 🧹 Purged ${deletedCount} objects from S3 '${prefix}'.`);
+    } catch (err: any) {
+      log.warn(`[Storage] Error purging S3 resumes folder: ${err.message}`);
+    }
+  } else if (isSupabaseConfigured()) {
     try {
       const supabase = getDbClient();
       let hasMore = true;
@@ -152,6 +175,14 @@ export async function purgeResumesBucket(options?: {
  * Optimized: Only maintains 3 proof buckets + 1 private csv_uploads dropzone.
  */
 export async function ensureBucketsExist(): Promise<void> {
+  if (isS3Configured()) {
+    const ok = await headS3Bucket();
+    if (ok) {
+      log.info(`✅ Ensured private S3 bucket '${config.AWS_S3_BUCKET}' is reachable`);
+    }
+    return;
+  }
+
   if (!isSupabaseConfigured()) {
     return;
   }
@@ -207,6 +238,22 @@ export async function uploadResume(
   }
   const localFile = path.join(resumesDir, path.basename(storagePath));
 
+  if (isS3Configured()) {
+    try {
+      const key = buildS3ObjectKey('gh_resumes', path.basename(storagePath));
+      const exists = await headS3Object(key);
+      if (!exists) {
+        await uploadToS3Key(key, fileBuffer, mimeType);
+      }
+      if (!fs.existsSync(localFile) || fs.statSync(localFile).size <= 100) {
+        await fs.promises.writeFile(localFile, fileBuffer);
+      }
+      return storagePath;
+    } catch (err: any) {
+      log.warn(`[Storage] S3 resume upload failed for ${storagePath}: ${err.message}`);
+    }
+  }
+
   if (isSupabaseConfigured()) {
     try {
       const supabase = getDbClient();
@@ -252,6 +299,13 @@ export async function getSignedProofUrl(
   storagePath: string,
   expiresIn: number = 86400
 ): Promise<string> {
+  if (isS3Configured()) {
+    const cleanPath = storagePath.replace(/^proofs\//, '').replace(/^dry-run\//, '');
+    const key = buildS3ObjectKey(bucket, cleanPath);
+    const url = await getPresignedS3Url(key, expiresIn);
+    if (url) return url;
+  }
+
   if (isSupabaseConfigured()) {
     try {
       const supabase = getDbClient();
@@ -285,6 +339,13 @@ export async function downloadProofBuffer(
   bucket: string,
   storagePath: string
 ): Promise<Buffer | null> {
+  if (isS3Configured()) {
+    const cleanPath = storagePath.replace(/^proofs\//, '').replace(/^dry-run\//, '');
+    const key = buildS3ObjectKey(bucket, cleanPath);
+    const buf = await downloadFromS3(key);
+    if (buf) return buf;
+  }
+
   if (isSupabaseConfigured()) {
     try {
       const supabase = getDbClient();
@@ -368,6 +429,11 @@ export async function uploadDryRunScreenshot(
   imageBuffer: Buffer
 ): Promise<string> {
   const storagePath = `dry-run/${applicationId}_dryrun.png`;
+
+  if (isS3Configured()) {
+    const s3Url = await uploadToS3('gh_dry_run_proofs', `${applicationId}_dryrun.png`, imageBuffer, 'image/png');
+    if (s3Url) return s3Url;
+  }
 
   if (isSupabaseConfigured()) {
     try {
@@ -592,7 +658,20 @@ export async function getProfileResumeHttpUrl(applywizzId: string): Promise<stri
  * Downloads a candidate resume directly from the Supabase Storage 'resumes' bucket.
  */
 export async function downloadResumeFromSupabaseStorage(storagePath: string): Promise<Buffer | null> {
-  if (!storagePath || !isSupabaseConfigured()) return null;
+  if (!storagePath) return null;
+
+  if (isS3Configured()) {
+    const cleanPath = storagePath.replace(/^(gh_)?resumes\//, '').trim();
+    if (cleanPath) {
+      const buf = await downloadFromS3(buildS3ObjectKey('gh_resumes', cleanPath));
+      if (buf && buf.length >= 100) {
+        log.info(`[Storage] Resume downloaded from S3 (${cleanPath})`);
+        return buf;
+      }
+    }
+  }
+
+  if (!isSupabaseConfigured()) return null;
   try {
     const supabase = getDbClient();
     const cleanPath = storagePath.replace(/^resumes\//, '').trim();
@@ -742,6 +821,14 @@ export async function uploadOperatorFieldFile(
   const relativeObjectPath = `operator_uploads/${cleanApplywizz}/${cleanAppId}_${cleanField}_${safeFilename}`;
   const fullStoragePath = relativeObjectPath;
 
+  if (isS3Configured() && !isSandboxMode()) {
+    const s3Url = await uploadToS3('gh_resumes', relativeObjectPath, buffer, mimeType);
+    if (s3Url) {
+      log.info(`[Storage] Uploaded operator file to S3: ${relativeObjectPath}`);
+      return { storagePath: fullStoragePath, url: s3Url };
+    }
+  }
+
   if (isSupabaseConfigured() && !isSandboxMode()) {
     try {
       const supabase = dbClient || getDbClient();
@@ -817,7 +904,12 @@ export async function downloadOperatorFieldFile(
     }
   }
 
-  // 2. Fetch from Supabase Storage
+  // 2. Fetch from S3 or Supabase Storage
+  if (isS3Configured()) {
+    const buf = await downloadFromS3(buildS3ObjectKey('gh_resumes', cleanPath));
+    if (buf) return buf;
+  }
+
   if (isSupabaseConfigured()) {
     try {
       const supabase = dbClient || getDbClient();
@@ -850,7 +942,7 @@ export async function syncUploadedResumeToProfile(
     if (!supabase) return;
 
     const { error } = await supabase
-      .from('profiles')
+      .from('gh_profiles')
       .update({
         resume_storage_path: storagePath,
         updated_at: new Date().toISOString(),

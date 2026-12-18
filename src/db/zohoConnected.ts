@@ -40,7 +40,7 @@ export async function fetchZohoConnectedApplywizzIdSet(applywizzIds: string[]): 
 
     for (const chunk of chunkArray(unique, 100)) {
       const { data, error } = await supabase
-        .from('profiles')
+        .from('gh_profiles')
         .select('applywizz_id')
         .eq('zoho_connected', true)
         .in('applywizz_id', chunk);

@@ -123,7 +123,7 @@ async function persistStatus(
       if (batch.length === 0) continue;
 
       const { error } = await supabase
-        .from('profiles')
+        .from('gh_profiles')
         .update({ zoho_connected: connected })
         .in('applywizz_id', batch);
       if (error) {

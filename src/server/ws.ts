@@ -13,6 +13,8 @@ import axios from 'axios';
 import { createLogger } from '../utils/logger.js';
 import { getDbClient, isSupabaseConfigured } from '../db/client.js';
 import { resolveEffectiveAppRole } from './routes/auth.js';
+import { verifyUserJwt } from './services/nativeAuthService.js';
+import { config } from '../config/env.js';
 import { resolveTeamCandidateIdsForManager } from './managerTeamScope.js';
 import { isSandboxTestMode } from '../config/sandboxTestMode.js';
 
@@ -135,25 +137,38 @@ class WebSocketManager {
           }
 
           if (isSupabaseConfigured() && !isTestEnv) {
-            try {
-              const supabase = getDbClient();
-              const { data, error } = await supabase.auth.getUser(token);
-              if (error || !data?.user) {
+            const nativeDecoded = verifyUserJwt(token, config.JWT_SECRET);
+            if (nativeDecoded?.email) {
+              email = nativeDecoded.email;
+              jwtRole = nativeDecoded.role;
+            } else {
+              try {
+                const supabase = getDbClient();
+                if (!(supabase as any)?.auth?.getUser) {
+                  if (socket.writable) {
+                    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+                  }
+                  socket.destroy();
+                  return;
+                }
+                const { data, error } = await supabase.auth.getUser(token);
+                if (error || !data?.user) {
+                  if (socket.writable) {
+                    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+                  }
+                  socket.destroy();
+                  return;
+                }
+                email = data.user.email ?? undefined;
+                const appMeta = data.user.app_metadata as Record<string, unknown> | undefined;
+                jwtRole = appMeta?.role ?? (data.user as { role?: unknown }).role;
+              } catch {
                 if (socket.writable) {
                   socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
                 }
                 socket.destroy();
                 return;
               }
-              email = data.user.email ?? undefined;
-              const appMeta = data.user.app_metadata as Record<string, unknown> | undefined;
-              jwtRole = appMeta?.role ?? (data.user as { role?: unknown }).role;
-            } catch {
-              if (socket.writable) {
-                socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-              }
-              socket.destroy();
-              return;
             }
           } else {
             // Test mode / offline mode / bypass
@@ -210,7 +225,7 @@ class WebSocketManager {
               allowedCandidateIds = new Set(team.candidateIds.map((id) => id.toUpperCase()));
             } else if (email) {
               const { data: profiles } = await supabase
-                .from('profiles')
+                .from('gh_profiles')
                 .select('applywizz_id')
                 .eq('ca_email', email);
               const profileIds = (profiles || []).map((p: any) => p.applywizz_id).filter(Boolean);

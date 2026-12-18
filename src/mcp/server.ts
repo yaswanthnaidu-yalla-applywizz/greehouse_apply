@@ -75,7 +75,7 @@ function defaultDependencies(): GreenhouseMcpDependencies {
   const resolver = new AnswerResolver();
   const readParsedResumeCache = async (awlId: string): Promise<ResumeParsedRow | null> => {
     const { data, error } = await getDbClient()
-      .from('candidate_resume_parsed')
+      .from('gh_candidate_resume_parsed')
       .select('raw_text,structured')
       .eq('applywizz_id', awlId)
       .maybeSingle();

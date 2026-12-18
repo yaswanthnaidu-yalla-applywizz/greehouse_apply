@@ -40,7 +40,7 @@ export async function saveIngestFunnelStats(
 
   const key = `ingest_funnel_stats:${date}`;
   const { error } = await supabase
-    .from('system_config')
+    .from('gh_system_config')
     .upsert({
       key,
       value: payload,
@@ -54,7 +54,7 @@ export async function saveIngestFunnelStats(
 
   if (stats.runId) {
     const runKey = `ingest_funnel_stats:run:${stats.runId}`;
-    await supabase.from('system_config').upsert({
+    await supabase.from('gh_system_config').upsert({
       key: runKey,
       value: payload,
       updated_at: new Date().toISOString(),
@@ -69,7 +69,7 @@ export async function getIngestFunnelStats(date: string): Promise<IngestFunnelSt
   const supabase = getDbClient();
   const key = `ingest_funnel_stats:${date}`;
   const { data, error } = await supabase
-    .from('system_config')
+    .from('gh_system_config')
     .select('value')
     .eq('key', key)
     .maybeSingle();

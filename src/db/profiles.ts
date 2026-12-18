@@ -151,11 +151,11 @@ const MAX_PROFILES_SCHEMA_CACHE_RETRIES = 40;
 
 /**
  * PostgREST rejects the whole write when `profiles` DDL lags TypeScript `ProfileRow`.
- * Example: "Could not find the 'country' column of 'profiles' in the schema cache"
+ * Example: "Could not find the 'country' column of 'gh_profiles' in the schema cache"
  */
 export function parseMissingProfilesColumnFromPostgrestError(message: string): string | null {
   const match = message.match(
-    /Could not find the '([^']+)' column of 'profiles' in the schema cache/i
+    /Could not find the '([^']+)' column of 'gh_profiles' in the schema cache/i
   );
   return match?.[1] ?? null;
 }
@@ -170,7 +170,7 @@ async function upsertProfileRowWithSchemaCacheFallback(
 
   for (let attempt = 0; attempt < MAX_PROFILES_SCHEMA_CACHE_RETRIES; attempt++) {
     const { data, error } = await supabase
-      .from('profiles')
+      .from('gh_profiles')
       .upsert(payload, { onConflict: 'applywizz_id' })
       .select()
       .single();
@@ -216,7 +216,7 @@ async function patchProfileRowWithSchemaCacheFallback(
   const omitted: string[] = [];
 
   for (let attempt = 0; attempt < MAX_PROFILES_SCHEMA_CACHE_RETRIES; attempt++) {
-    const { error } = await supabase.from('profiles').update(payload).eq('applywizz_id', applywizzId);
+    const { error } = await supabase.from('gh_profiles').update(payload).eq('applywizz_id', applywizzId);
 
     if (!error) {
       if (omitted.length > 0) {
@@ -342,7 +342,7 @@ export async function upsertProfile(
 
   // Local JSON Cache fallback
   try {
-    const profilesDir = path.resolve(process.cwd(), 'cache', 'profiles');
+    const profilesDir = path.resolve(process.cwd(), 'cache', 'gh_profiles');
     if (!fs.existsSync(profilesDir)) {
       fs.mkdirSync(profilesDir, { recursive: true });
     }
@@ -401,7 +401,7 @@ export async function hasSupabaseProfile(applywizzId: string): Promise<boolean> 
   try {
     const supabase = getDbClient();
     const { data, error } = await supabase
-      .from('profiles')
+      .from('gh_profiles')
       .select('applywizz_id')
       .eq('applywizz_id', id)
       .maybeSingle();
@@ -430,12 +430,12 @@ export async function fetchProfileListingFieldsByApplywizzIds(
   try {
     for (const chunk of chunkArray(ids, 100)) {
       let { data, error } = await getDbClient()
-        .from('profiles')
+        .from('gh_profiles')
         .select('applywizz_id, client_name, email, company_email, location, resume_storage_path')
         .in('applywizz_id', chunk);
       if (error && error.message.includes('resume_storage_path')) {
         const fallback = await getDbClient()
-          .from('profiles')
+          .from('gh_profiles')
           .select('applywizz_id, client_name, email, company_email, location, resume_url')
           .in('applywizz_id', chunk);
         if (!fallback.error && fallback.data) {
@@ -481,7 +481,7 @@ export async function getProfile(applywizzId: string): Promise<ProfileRow | null
     try {
       const supabase = getDbClient();
       const { data, error } = await supabase
-        .from('profiles')
+        .from('gh_profiles')
         .select('*')
         .eq('applywizz_id', applywizzId)
         .maybeSingle();
@@ -503,7 +503,7 @@ export async function getProfile(applywizzId: string): Promise<ProfileRow | null
   }
 
   // Local JSON Cache fallback (cache/profiles/{applywizzId}.json)
-  const localCachePath = path.resolve(process.cwd(), 'cache', 'profiles', `${applywizzId}.json`);
+  const localCachePath = path.resolve(process.cwd(), 'cache', 'gh_profiles', `${applywizzId}.json`);
   if (fs.existsSync(localCachePath)) {
     try {
       const raw = fs.readFileSync(localCachePath, 'utf-8');
@@ -610,7 +610,7 @@ export async function getProfile(applywizzId: string): Promise<ProfileRow | null
 
 export async function getProfileFromDatabase(applywizzId: string): Promise<ProfileRow | null> {
   const { data, error } = await getDbClient()
-    .from('profiles')
+    .from('gh_profiles')
     .select('*')
     .eq('applywizz_id', applywizzId)
     .maybeSingle();
@@ -628,7 +628,7 @@ export async function getProfileByUrl(url: string): Promise<ProfileRow | null> {
     try {
       const supabase = getDbClient();
       const { data, error } = await supabase
-        .from('profiles')
+        .from('gh_profiles')
         .select('*')
         .or(`resume_url.eq.${url},linkedin_url.eq.${url},website_url.eq.${url}`)
         .maybeSingle();
@@ -699,7 +699,7 @@ export async function upsertProfileCaEmail(
     try {
       const supabase = getDbClient();
       let query = supabase
-        .from('profiles')
+        .from('gh_profiles')
         .update({
           ca_email: email,
           updated_at: new Date().toISOString(),

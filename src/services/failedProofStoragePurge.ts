@@ -37,7 +37,7 @@ export async function purgeFailedProofStorage(
 
   // 1. Concurrency Safety: Check if an active ingest run or active submission is in-flight
   const { data: runningIngest } = await db
-    .from('ingest_runs')
+    .from('gh_ingest_runs')
     .select('id')
     .eq('status', 'running')
     .limit(1);

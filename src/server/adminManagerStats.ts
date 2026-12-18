@@ -85,7 +85,7 @@ export async function buildManagerTeamStats(
   }
 
   const { data: profileRows, error: profilesError } = await getDbClient()
-    .from('profiles')
+    .from('gh_profiles')
     .select('applywizz_id, ca_email')
     .not('ca_email', 'is', null);
 

@@ -5,6 +5,7 @@
 import { countApplicationsByStatus, listApplications } from '../db/applications.js';
 import { isSupabaseConfigured, getDbClient } from '../db/client.js';
 import { CSV_UPLOADS_BUCKET } from '../db/storage.js';
+import { isS3Configured, headS3Bucket } from '../db/s3Storage.js';
 import { config } from '../config/env.js';
 import { isAzureEmailConfigured } from '../services/azureEmail.js';
 import { getIngestRun, getQueueDaemon } from './runtimeState.js';
@@ -89,7 +90,7 @@ async function probeDb(): Promise<ServiceProbe> {
   }
   const dbStarted = Date.now();
   try {
-    const { error } = await getDbClient().from('profiles').select('id').limit(1);
+    const { error } = await getDbClient().from('gh_profiles').select('id').limit(1);
     return {
       name: 'database',
       status: error ? 'error' : 'ok',
@@ -109,6 +110,18 @@ async function probeDb(): Promise<ServiceProbe> {
 }
 
 async function probeStorage(): Promise<ServiceProbe> {
+  if (isS3Configured()) {
+    const storageStarted = Date.now();
+    const ok = await headS3Bucket();
+    return {
+      name: 'storage',
+      status: ok ? 'ok' : 'error',
+      detail: ok ? `S3 bucket ${config.AWS_S3_BUCKET} reachable` : `S3 bucket ${config.AWS_S3_BUCKET} unreachable`,
+      responseMs: Date.now() - storageStarted,
+      lastError: ok ? undefined : 'S3 HeadBucket failed',
+    };
+  }
+
   if (!isSupabaseConfigured()) {
     return { name: 'storage', status: 'not_configured', detail: 'Supabase Storage not configured.' };
   }
@@ -228,7 +241,7 @@ export async function collectHealthSnapshot(): Promise<HealthSnapshot> {
     try {
       const cutoff = new Date(Date.now() - 30000).toISOString();
       const { data } = await getDbClient()
-        .from('system_worker_heartbeats')
+        .from('gh_system_worker_heartbeats')
         .select('*')
         .or('service_name.eq.submitter_pool,service_name.like.submitter_pool:%')
         .gt('updated_at', cutoff);

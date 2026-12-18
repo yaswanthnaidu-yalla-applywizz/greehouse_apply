@@ -92,7 +92,7 @@ export async function applywizzIdsForManagerTeamProfiles(managerEmail: string): 
   if (operatorEmails.length === 0 || !isSupabaseConfigured()) return [];
 
   const { data, error } = await getDbClient()
-    .from('profiles')
+    .from('gh_profiles')
     .select('applywizz_id')
     .in('ca_email', operatorEmails);
 
@@ -330,7 +330,7 @@ export async function resolveDashboardCandidateAccess(
     // surface a candidate when that operator has no applications in this date range.
     if (role !== 'operator' && isSupabaseConfigured()) {
       const { data } = await getDbClient()
-        .from('profiles')
+        .from('gh_profiles')
         .select('applywizz_id')
         .eq('ca_email', caEmail);
       if (data) {

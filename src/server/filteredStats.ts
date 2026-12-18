@@ -200,7 +200,7 @@ export async function handleFilteredStats(req: Request, res: Response): Promise<
       const supabase = getDbClient();
       const keys = dates.map((d) => `ingest_funnel_stats:${d}`);
       const { data: configs } = await supabase
-        .from('system_config')
+        .from('gh_system_config')
         .select('key, value')
         .in('key', keys);
 

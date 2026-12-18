@@ -426,7 +426,7 @@ export async function loadClientDashboard(options: {
   const candidateProfiles = new Map<string, { client_name?: string | null; ca_email?: string | null }>();
   for (let i = 0; i < missingCandidateIds.length; i += 200) {
     const { data: profiles, error: profilesError } = await getDbClient()
-      .from('profiles')
+      .from('gh_profiles')
       .select('applywizz_id, client_name, ca_email')
       .in('applywizz_id', missingCandidateIds.slice(i, i + 200));
     if (profilesError) throw new Error(`Unable to load historical stats profiles: ${profilesError.message}`);

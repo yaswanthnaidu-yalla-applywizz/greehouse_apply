@@ -11,7 +11,7 @@ export async function upsertIngestRun(fields: Record<string, any>): Promise<any>
   invalidateLatestIngestRunDateCache();
   if (!isSupabaseConfigured()) return null;
   const payload = { ...fields, updated_at: new Date().toISOString() };
-  const { data } = await getDbClient().from('ingest_runs').upsert(payload, { onConflict: 'id' }).select().maybeSingle();
+  const { data } = await getDbClient().from('gh_ingest_runs').upsert(payload, { onConflict: 'id' }).select().maybeSingle();
   return data;
 }
 
@@ -32,7 +32,7 @@ export async function getLatestIngestRunDate(): Promise<string> {
     try {
       const supabase = getDbClient();
       const { data, error } = await supabase
-        .from('ingest_runs')
+        .from('gh_ingest_runs')
         .select('started_at')
         .in('status', ['completed', 'processing', 'running'])
         .order('started_at', { ascending: false })
