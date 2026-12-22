@@ -155,7 +155,7 @@ async function enrichApplicationEventsForActivity(
     ];
     if (applywizzIds.length > 0) {
       const { data: profiles, error: profilesError } = await getDbClient()
-        .from('profiles')
+        .from('gh_profiles')
         .select('applywizz_id, client_name, first_name, last_name')
         .in('applywizz_id', applywizzIds);
       if (profilesError) {
@@ -794,7 +794,7 @@ managerRouter.get('/candidates', async (req: Request, res: Response): Promise<vo
     }
     if (isSupabaseConfigured()) {
       let query = getDbClient()
-        .from('profiles')
+        .from('gh_profiles')
         .select('applywizz_id, client_name, company_email, country, location, zoho_connected, updated_at')
         .order('client_name', { ascending: true });
       if (scoped.ids) query = query.in('applywizz_id', scoped.ids);

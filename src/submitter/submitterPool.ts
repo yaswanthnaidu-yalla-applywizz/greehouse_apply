@@ -112,7 +112,7 @@ export class SubmitterPool {
         updated_at: new Date().toISOString(),
       };
       await getDbClient()
-        .from('system_worker_heartbeats')
+        .from('gh_system_worker_heartbeats')
         .upsert(payload, { onConflict: 'service_name' });
     } catch (err: any) {
       log.warn(`[Submitter Pool] Heartbeat write failed: ${err.message}`);

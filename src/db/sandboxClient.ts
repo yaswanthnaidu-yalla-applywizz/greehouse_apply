@@ -60,10 +60,14 @@ export function getSandboxPool(): pg.Pool {
     return poolInstance;
   }
 
+  const isRemote = !connectionString.includes('localhost') && !connectionString.includes('127.0.0.1');
+  const useSsl = connectionString.includes('sslmode=require') || isRemote;
+
   poolInstance = new Pool({
     connectionString,
     max: 10,
     idleTimeoutMillis: 30000,
+    ...(useSsl && !isSandboxTestMode() ? { ssl: { rejectUnauthorized: false } } : {}),
     ...(isSandboxTestMode() ? { verify: (client, done) => verifySandboxTestClient(client as pg.Client, done) } : {}),
   });
   poolConnectionString = connectionString;
@@ -620,7 +624,7 @@ export class SandboxQueryBuilder {
       }
 
       // Default: SELECT
-      const hasProfilesEmbed = this.table === 'gh_candidate_applications' && this.selectColumns.includes('profiles');
+      const hasProfilesEmbed = this.table === 'gh_candidate_applications' && this.selectColumns.includes('gh_profiles');
       const isInnerJoin = hasProfilesEmbed && this.selectColumns.includes('!inner');
 
       let sql = '';
@@ -979,7 +983,7 @@ export async function copyProfilesFromDb2(
  * Backfills profiles.zoho_connected from the Zoho Mail Reader REST API.
  */
 export async function backfillZohoConnectedProfiles(pool: pg.Pool): Promise<number> {
-  const connectorUrl = process.env.ZOHO_CONNECTOR_URL || 'https://zoho-mail-reader.onrender.com/';
+  const connectorUrl = process.env.ZOHO_CONNECTOR_URL || 'https://mailreader.applywizz.ai/';
   const url = `${connectorUrl.replace(/\/+$/, '')}/api/zoho/ui/users`;
   log.info(`[Sandbox] 🌐 Fetching connected Zoho mailboxes from ${url}...`);
 

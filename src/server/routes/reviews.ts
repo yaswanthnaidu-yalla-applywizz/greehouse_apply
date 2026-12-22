@@ -26,6 +26,8 @@ import { getDbClient, isSupabaseConfigured } from '../../db/client.js';
 import { resolveRoleFromEmail } from './auth.js';
 import { getDashboardUserByEmail } from '../../db/users.js';
 import { normalizeAppRole } from './requireRole.js';
+import { verifyUserJwt } from '../services/nativeAuthService.js';
+import { config } from '../../config/env.js';
 import { createLogger } from '../../utils/logger.js';
 
 const log = createLogger('ReviewRoutes');
@@ -136,18 +138,25 @@ export async function requireStrictReviewAuth(
     return;
   }
 
-  // Live Supabase verification if configured and not running with test store
+  // Native JWT or live Supabase verification if configured and not running with test store
   if (isSupabaseConfigured() && !isTestReviewStoreEnabled()) {
-    try {
-      const supabase = getDbClient();
-      const { data, error } = await supabase.auth.getUser(token);
-      if (error || !data?.user) {
-        res.status(401).json({ error: 'Unauthorized: Invalid or expired session' });
+    const nativeDecoded = verifyUserJwt(token, config.JWT_SECRET);
+    if (!nativeDecoded) {
+      try {
+        const supabase = getDbClient();
+        if (!(supabase as any)?.auth?.getUser) {
+          res.status(401).json({ error: 'Unauthorized: Invalid or expired session' });
+          return;
+        }
+        const { data, error } = await supabase.auth.getUser(token);
+        if (error || !data?.user) {
+          res.status(401).json({ error: 'Unauthorized: Invalid or expired session' });
+          return;
+        }
+      } catch (err: any) {
+        res.status(401).json({ error: `Unauthorized: ${err.message}` });
         return;
       }
-    } catch (err: any) {
-      res.status(401).json({ error: `Unauthorized: ${err.message}` });
-      return;
     }
   }
 

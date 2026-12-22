@@ -175,7 +175,7 @@ export async function handleCandidateVolume(req: Request, res: Response): Promis
       for (let i = 0; i < uniqueCids.length; i += 50) {
         const chunk = uniqueCids.slice(i, i + 50);
         const { data: profs } = await supabase
-          .from('profiles')
+          .from('gh_profiles')
           .select('applywizz_id, full_name, email')
           .in('applywizz_id', chunk);
 

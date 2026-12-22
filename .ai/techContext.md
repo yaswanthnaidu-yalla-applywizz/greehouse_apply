@@ -195,12 +195,29 @@ SANDBOX=true                       # Run with local PostgreSQL container
 ```
 
 ## Deployment
-- **Platform:** Railway (single Docker service)
-- **Prod URL:** https://gh.applywizz.ai (project `alert-spontaneity`, service `greehouse_apply`, region `sfo`)
-- **Dockerfile:** root `Dockerfile`
-- **Config:** `railway.json` (healthcheck `GET /api/health`, start `node dist/server/index.js`)
-- **Prod entry:** `node dist/server/index.js` only. Daemon runs in-process inside server when enabled.
-- **Key Railway constraint:** `RAILWAY_ENV=true` must be set — disables headful Playwright, caps memory.
 
-### AI ops — Railway & Supabase (MCP)
-- Use authenticated **Railway** and **Supabase MCP** tools for logs, deploy status, SQL, and table reads. Avoid CLI commands in production unless MCP is unavailable.
+The [Greenhouse Railway project](https://railway.com/project/86e0a438-a334-4839-a1da-25553ae42bd0) hosts these services in `production` in San Francisco (`sfo`). Service and deployment metadata were checked on December 17, 2026.
+
+| Service | Role |
+|---|---|
+| `greehouse_apply` | [Operator dashboard and API](https://gh.applywizz.ai) |
+| `injest` | Bulk CSV ingest and answer resolution |
+| `worker` | Processes the bulk submission queue |
+| `autobots-mcp` | Authenticated candidate service, built from Greenhouse Apply |
+| `autobots` | [Agent chat and browser runtime](https://autobots-production.up.railway.app), built from the separate [Agent repository](https://github.com/yaswanthnaidu-yalla-applywizz/autobots) |
+
+Greenhouse Apply's checked-in `railway.json` references the root `Dockerfile`, starts `node dist/bootstrap.js`, and checks `GET /api/health`. The bootstrap selects the candidate service when `AUTOBOTS_MCP_ONLY=true`. Otherwise it starts the server. `RAILWAY_ENV=true` selects headless Playwright and applies Railway memory limits.
+
+### Data stores
+
+| Store | Role |
+|---|---|
+| [Supabase DB2](https://supabase.com/dashboard/project/rrqsqakctbrhqcoqavoj) | Production Postgres for profiles, application records, job templates, QA-bank entries, and events |
+| [Supabase Storage](https://supabase.com/dashboard/project/rrqsqakctbrhqcoqavoj/storage/buckets) | Private résumé, CSV, and proof buckets |
+| DB1 | Local Docker Postgres sandbox through `SANDBOX=true` |
+| Agent SQLite | Local run and playbook state |
+| Cloudflare D1 and R2 | Agent declares D1 database `autobots-db` and R2 bucket `autobots-proofs`. Active use by the Railway deployment remains unverified. |
+
+### Railway and database checks
+
+Use the `railway` CLI for deployment status, logs, and service configuration. Use the authenticated Railway connector for read-only checks when the CLI is unavailable. Use `postgres-db2` for production metadata and `postgres-db1` for requested sandbox reads.

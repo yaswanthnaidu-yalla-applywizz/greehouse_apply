@@ -39,9 +39,9 @@ CREATE TABLE IF NOT EXISTS profiles (
     updated_at TIMESTAMPTZ DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS idx_profiles_applywizz_id ON profiles(applywizz_id);
-CREATE INDEX IF NOT EXISTS idx_profiles_email ON profiles(email);
-CREATE INDEX IF NOT EXISTS idx_profiles_company_email ON profiles(company_email);
+CREATE INDEX IF NOT EXISTS idx_gh_profiles_applywizz_id ON profiles(applywizz_id);
+CREATE INDEX IF NOT EXISTS idx_gh_profiles_email ON profiles(email);
+CREATE INDEX IF NOT EXISTS idx_gh_profiles_company_email ON profiles(company_email);
 
 -- ============================================================================
 -- 2. gh_scanned_job_templates — Greenhouse Form Schema Cache

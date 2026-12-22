@@ -32,6 +32,7 @@ import {
 } from '../../db/applications.js';
 import { otpResolutionService } from '../../services/otpResolutionService.js';
 import { isUserAdmin } from './auth.js';
+import { verifyUserJwt } from '../services/nativeAuthService.js';
 import {
   assertApplywizzZohoConnected,
   resolveApplywizzIdFromApplicationRef,
@@ -811,13 +812,20 @@ submissionsRouter.get('/:id/proof-image', async (req: Request, res: Response): P
   }
 
   if (!(req as any).user && queryToken && isSupabaseConfigured()) {
-    try {
-      const supabase = getDbClient();
-      const { data, error } = await supabase.auth.getUser(queryToken);
-      if (!error && data?.user) {
-        (req as any).user = data.user;
-      }
-    } catch {}
+    const nativeDecoded = verifyUserJwt(queryToken, config.JWT_SECRET);
+    if (nativeDecoded?.email) {
+      (req as any).user = nativeDecoded;
+    } else {
+      try {
+        const supabase = getDbClient();
+        if ((supabase as any)?.auth?.getUser) {
+          const { data, error } = await supabase.auth.getUser(queryToken);
+          if (!error && data?.user) {
+            (req as any).user = data.user;
+          }
+        }
+      } catch {}
+    }
   }
 
   try {

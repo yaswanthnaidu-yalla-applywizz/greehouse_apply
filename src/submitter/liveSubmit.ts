@@ -16,6 +16,7 @@ import fs from 'fs';
 import path from 'path';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
 import { fillForm, formatInvalidFieldLog, type FormFillSummary, type FormFillerOptions } from './formFiller.js';
+import { isS3Configured, headS3Object, uploadToS3Key, buildS3ObjectKey } from '../db/s3Storage.js';
 import {
   captureWebProof,
   captureFailedScreenshot,
@@ -100,6 +101,23 @@ async function isResumeStorageObjectAvailable(storagePath: string | null | undef
   if (!storagePath) return false;
   const localPath = path.resolve(process.cwd(), 'resumes', path.basename(storagePath));
   const hasLocal = fs.existsSync(localPath) && fs.statSync(localPath).size > 100;
+
+  if (isS3Configured()) {
+    try {
+      const rawName = path.basename(storagePath);
+      const objectPath = rawName.replace(/[^\x20-\x7E]/g, '').trim() || rawName;
+      const key = buildS3ObjectKey('gh_resumes', objectPath);
+      if (await headS3Object(key)) return true;
+      if (hasLocal) {
+        log.info(`[Live Submit] 📄 Syncing local resume to S3: ${key}`);
+        const fileBuffer = await fs.promises.readFile(localPath);
+        if (await uploadToS3Key(key, fileBuffer, 'application/pdf')) return true;
+      }
+    } catch {
+      // fall through
+    }
+    return hasLocal;
+  }
 
   if (!isSupabaseConfigured()) {
     return hasLocal;

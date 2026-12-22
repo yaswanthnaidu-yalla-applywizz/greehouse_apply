@@ -45,6 +45,10 @@ export function createSupabaseServerClient(url: string, serviceKey: string): Sup
   if (process.env.SANDBOX === 'true' || process.env.SANDBOX === '1') {
     return getSandboxClient() as unknown as SupabaseClient;
   }
+
+  if (process.env.DATABASE_URL || config.DATABASE_URL) {
+    return getSandboxClient() as unknown as SupabaseClient;
+  }
   return createClient(url, serviceKey, {
     auth: {
       persistSession: false,
@@ -172,7 +176,7 @@ export async function assertSupabaseReady(): Promise<void> {
     );
   }
   try {
-    const { error } = await getDbClient().from('profiles').select('applywizz_id').limit(1);
+    const { error } = await getDbClient().from('gh_profiles').select('applywizz_id').limit(1);
     if (!error) return;
     if (isMissingTableError(error)) {
       haltWithDevAlert(
@@ -201,6 +205,9 @@ export function isSupabaseConfigured(): boolean {
     return true;
   }
   if (process.env.SANDBOX === 'true' || process.env.SANDBOX === '1') {
+    return true;
+  }
+  if (process.env.DATABASE_URL || config.DATABASE_URL) {
     return true;
   }
   if (process.env.FORCE_MEMORY_DB === 'true') {
@@ -243,6 +250,10 @@ export function logSupabaseCredentialIdentity(context = 'Supabase'): void {
  */
 export function getDbClient(): SupabaseClient {
   if (process.env.SANDBOX === 'true' || process.env.SANDBOX === '1') {
+    return getSandboxClient() as unknown as SupabaseClient;
+  }
+
+  if (process.env.DATABASE_URL || config.DATABASE_URL) {
     return getSandboxClient() as unknown as SupabaseClient;
   }
 

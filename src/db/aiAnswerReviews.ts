@@ -1193,7 +1193,7 @@ export async function isOperatorAllowedForReview(
   if (appData) return true;
 
   const { data: profileData } = await supabase
-    .from('profiles')
+    .from('gh_profiles')
     .select('applywizz_id')
     .eq('applywizz_id', review.applywizz_id)
     .ilike('ca_email', op)
@@ -1243,7 +1243,7 @@ export async function isManagerAllowedForReview(
   if (appData) return true;
 
   const { data: profileData } = await supabase
-    .from('profiles')
+    .from('gh_profiles')
     .select('applywizz_id')
     .eq('applywizz_id', review.applywizz_id)
     .in('ca_email', teamEmails)
@@ -1294,7 +1294,7 @@ export async function listOperatorReviews(options: {
 
   const op = operatorEmail.trim().toLowerCase();
   const { data: profRows } = await supabase
-    .from('profiles')
+    .from('gh_profiles')
     .select('applywizz_id')
     .ilike('ca_email', op);
   const candidateIds = (profRows || []).map((p) => p.applywizz_id);
@@ -1373,7 +1373,7 @@ export async function listManagerReviews(options: {
   if (teamEmails.length === 0) return [];
 
   const { data: profRows } = await supabase
-    .from('profiles')
+    .from('gh_profiles')
     .select('applywizz_id')
     .in('ca_email', teamEmails);
   const candidateIds = (profRows || []).map((p) => p.applywizz_id);

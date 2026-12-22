@@ -14,6 +14,7 @@ import { getApplicationStats } from '../../db/applicationStats.js';
 import crypto from 'crypto';
 import { getDbClient, isSupabaseConfigured } from '../../db/client.js';
 import { CSV_UPLOADS_BUCKET } from '../../db/storage.js';
+import { isS3Configured, uploadToS3Key, buildS3ObjectKey } from '../../db/s3Storage.js';
 import { insertAuditEvent, listAuditEvents } from '../../db/events.js';
 import { upsertIngestRun } from '../../db/ingestRuns.js';
 import { getISTDateString } from '../../services/workHistoryClient.js';
@@ -182,11 +183,16 @@ adminDashboardRouter.post(
 
     const objectPath = `pending/${crypto.randomUUID()}_${safeName}`;
     try {
-      const { error } = await getDbClient()
-        .storage
-        .from(CSV_UPLOADS_BUCKET)
-        .upload(objectPath, req.body, { contentType: 'text/csv', upsert: false });
-      if (error) throw error;
+      if (isS3Configured()) {
+        const ok = await uploadToS3Key(buildS3ObjectKey('gh_csv_uploads', objectPath), req.body, 'text/csv');
+        if (!ok) throw new Error('S3 CSV upload failed');
+      } else {
+        const { error } = await getDbClient()
+          .storage
+          .from(CSV_UPLOADS_BUCKET)
+          .upload(objectPath, req.body, { contentType: 'text/csv', upsert: false });
+        if (error) throw error;
+      }
       res.status(201).json({
         objectPath,
         fileName: safeName,
@@ -757,7 +763,7 @@ adminDashboardRouter.post(
         const client = getDbClient();
         if (runId) {
           await client
-            .from('ingest_runs')
+            .from('gh_ingest_runs')
             .update({
               status: 'stopped',
               finished_at: stoppedAt,
@@ -768,7 +774,7 @@ adminDashboardRouter.post(
         } else {
           // Fallback: update most recent running ingest_run
           const { data: latest } = await client
-            .from('ingest_runs')
+            .from('gh_ingest_runs')
             .select('id')
             .eq('status', 'running')
             .order('started_at', { ascending: false })
@@ -777,7 +783,7 @@ adminDashboardRouter.post(
 
           if (latest?.id) {
             await client
-              .from('ingest_runs')
+              .from('gh_ingest_runs')
               .update({
                 status: 'stopped',
                 finished_at: stoppedAt,
@@ -802,7 +808,7 @@ adminDashboardRouter.get(
     if (isSupabaseConfigured()) {
       try {
         const { data, error } = await getDbClient()
-          .from('ingest_runs')
+          .from('gh_ingest_runs')
           .select('*')
           .order('started_at', { ascending: false })
           .limit(1)

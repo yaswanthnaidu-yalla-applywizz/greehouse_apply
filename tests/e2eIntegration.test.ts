@@ -161,7 +161,7 @@ async function runE2EIntegrationTestSuite() {
 
     if (isSupabaseConfigured()) {
       const supabase = getDbClient();
-      const { error: profileCheckError } = await supabase.from('profiles').select('id').limit(1);
+      const { error: profileCheckError } = await supabase.from('gh_profiles').select('id').limit(1);
       assert(!profileCheckError, 'Supabase table profiles is accessible');
 
       const { error: templatesCheckError } = await supabase.from('gh_scanned_job_templates').select('id').limit(1);

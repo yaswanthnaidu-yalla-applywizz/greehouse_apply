@@ -71,7 +71,7 @@ export async function invalidateResumeParseCache(applywizzIds: string[]): Promis
     try {
       const supabase = getDbClient();
       const { error: profileError } = await supabase
-        .from('profiles')
+        .from('gh_profiles')
         .update({
           resume_text: null,
           resume_facts: null,
@@ -89,7 +89,7 @@ export async function invalidateResumeParseCache(applywizzIds: string[]): Promis
       // Also clean legacy table if present
       try {
         await supabase
-          .from('candidate_resume_parsed')
+          .from('gh_candidate_resume_parsed')
           .delete()
           .in('applywizz_id', cleanIds);
       } catch {}

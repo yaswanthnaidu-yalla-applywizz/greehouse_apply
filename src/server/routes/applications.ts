@@ -877,7 +877,7 @@ applicationsRouter.get('/', async (req: Request, res: Response): Promise<void> =
       } else if (applywizzId && isSupabaseConfigured() && userEmail) {
         const supabase = getDbClient();
         const [{ data: prof }, { data: appRow }] = await Promise.all([
-          supabase.from('profiles').select('applywizz_id').eq('ca_email', userEmail).ilike('applywizz_id', applywizzId).limit(1),
+          supabase.from('gh_profiles').select('applywizz_id').eq('ca_email', userEmail).ilike('applywizz_id', applywizzId).limit(1),
           supabase.from('gh_candidate_applications').select('id').eq('assigned_ca_email', userEmail).ilike('applywizz_id', applywizzId).limit(1)
         ]);
         if ((!prof || prof.length === 0) && (!appRow || appRow.length === 0)) {

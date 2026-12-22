@@ -35,7 +35,7 @@ export function dismissAllNotifications(ids?: string[]): void {
 
 function resolveCandidateName(applywizzId: string): string {
   try {
-    const profileFile = path.resolve(process.cwd(), 'cache', 'profiles', `${applywizzId}.json`);
+    const profileFile = path.resolve(process.cwd(), 'cache', 'gh_profiles', `${applywizzId}.json`);
     if (fs.existsSync(profileFile)) {
       const data = JSON.parse(fs.readFileSync(profileFile, 'utf-8'));
       if (data.clientName || data.client_name) {

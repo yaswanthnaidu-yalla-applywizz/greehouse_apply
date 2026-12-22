@@ -20,6 +20,7 @@ import { fileURLToPath } from 'url';
 import { getDbClient, isSupabaseConfigured, resolveSupabaseCredentials, listSupabaseKeyCandidates, createSupabaseServerClient } from '../db/client.js';
 import { getSupabaseKeyDiagnostics } from '../db/supabaseKeyDiagnostics.js';
 import { CSV_UPLOADS_BUCKET } from '../db/storage.js';
+import { isS3Configured, buildS3ObjectKey, listS3Objects, downloadFromS3, moveS3Object } from '../db/s3Storage.js';
 import { V1Pipeline, PipelineResult } from '../orchestrator/pipeline.js';
 import { config } from '../config/env.js';
 import { createLogger, haltWithDevAlert } from '../utils/logger.js';
@@ -77,6 +78,16 @@ export async function listPendingDropzoneCsvs(): Promise<{
   listedNames: string[];
   probeLines: string[];
 }> {
+  if (isS3Configured()) {
+    const prefix = buildS3ObjectKey('gh_csv_uploads', '');
+    const listed = await listS3Objects(prefix, 200);
+    const listedNames = listed.map((f) => f.name).filter(Boolean);
+    const fromList = listed
+      .filter((f) => isPendingCsvObjectName(f.name || ''))
+      .map((f) => ({ name: f.name, createdAt: f.lastModified ? f.lastModified.toISOString() : null }));
+    fromList.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    return { files: fromList, source: 's3.listObjectsV2', listedNames, probeLines: ['s3: prefix=' + prefix + ' entries=' + listedNames.length] };
+  }
   const { url, candidates } = listSupabaseKeyCandidates();
   const probeLines: string[] = [];
 
@@ -228,7 +239,7 @@ export async function recordIngestFunnel(tempFilePath: string, runId: string): P
     const profilesMap = new Map();
     for (let i = 0; i < uniqueCandidateIds.length; i += 50) {
       const chunk = uniqueCandidateIds.slice(i, i + 50);
-      const { data } = await supabase.from('profiles').select('applywizz_id, zoho_connected').in('applywizz_id', chunk);
+      const { data } = await supabase.from('gh_profiles').select('applywizz_id, zoho_connected').in('applywizz_id', chunk);
       for (const p of data || []) {
         profilesMap.set(p.applywizz_id.toUpperCase(), p);
       }
@@ -347,9 +358,20 @@ export async function ingestCsvFromStorage(options?: {
   });
 
   // Download from Supabase Storage
-  const { data: fileData, error: downloadError } = await supabase.storage
-    .from(CSV_UPLOADS_BUCKET)
-    .download(targetFile.name);
+  let fileData: any = null;
+  let downloadError: any = null;
+  if (isS3Configured()) {
+    const buf = await downloadFromS3(buildS3ObjectKey('gh_csv_uploads', targetFile.name));
+    if (buf) {
+      fileData = { arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+    } else {
+      downloadError = { message: 'S3 download returned null' };
+    }
+  } else {
+    const dlRes = await supabase.storage.from(CSV_UPLOADS_BUCKET).download(targetFile.name);
+    fileData = dlRes.data;
+    downloadError = dlRes.error;
+  }
 
   if (downloadError || !fileData) {
     log.error(`[Storage CSV Ingestion] ❌ Download failed:`, downloadError?.message);
@@ -475,9 +497,14 @@ export async function ingestCsvFromStorage(options?: {
 
     // Move processed CSV to archive folder in Supabase Storage
     const archiveDest = `archive/${Date.now()}_${sanitizedName}`;
-    const { error: moveError } = await supabase.storage
-      .from(CSV_UPLOADS_BUCKET)
-      .move(targetFile.name, archiveDest);
+    let moveError: any = null;
+    if (isS3Configured()) {
+      const moved = await moveS3Object(buildS3ObjectKey('gh_csv_uploads', targetFile.name), buildS3ObjectKey('gh_csv_uploads', archiveDest));
+      if (!moved) moveError = { message: 'S3 move failed' };
+    } else {
+      const mvRes = await supabase.storage.from(CSV_UPLOADS_BUCKET).move(targetFile.name, archiveDest);
+      moveError = mvRes.error;
+    }
 
     if (moveError) {
       log.warn(`[Storage CSV Ingestion] ⚠️ Warning: Could not move file to ${archiveDest}: ${moveError.message}`);

@@ -184,7 +184,7 @@ export async function syncCaCandidateAssignments(options: {
         try {
           // A. Update profile ca_email
           await supabase
-            .from('profiles')
+            .from('gh_profiles')
             .update({ ca_email: caEmail, updated_at: new Date().toISOString() })
             .eq('applywizz_id', item.applywizzId);
 

@@ -139,8 +139,17 @@ const envSchema = z.object({
   /** Minimum spacing in ms between consecutive browser launches to prevent CPU/memory burst spikes (default: 1500) */
   BROWSER_LAUNCH_COOLDOWN_MS: z.coerce.number().int().min(0).max(10000).default(1500),
 
+  /** PostgreSQL database connection string (AWS RDS / Aurora or local Postgres) */
+  DATABASE_URL: z.string().optional(),
+
   /** JWT Secret for backend session verification (falls back to default if unset) */
   JWT_SECRET: z.string().default('greenhouse-automation-jwt-secret-key'),
+
+  /** AWS S3 bucket name for greenhouse proofs, screenshots, and uploads */
+  AWS_S3_BUCKET: z.string().optional(),
+
+  /** AWS S3 key prefix for organizing greenhouse storage inside the bucket */
+  AWS_S3_PREFIX: z.string().default('greenhouse'),
 
   /** Minimum jitter delay in milliseconds between consecutive browser requests */
   SCANNER_JITTER_MIN_MS: z.coerce.number().int().nonnegative().default(3000),
@@ -176,7 +185,7 @@ const envSchema = z.object({
   SUPABASE_STORAGE_BUCKET_PROOFS: z.string().default('proofs_web'),
 
   /** Zoho Mail Reader Connector URL */
-  ZOHO_CONNECTOR_URL: z.string().default('https://zoho-mail-reader.onrender.com/'),
+  ZOHO_CONNECTOR_URL: z.string().default('https://mailreader.applywizz.ai/'),
 
   /** Zoho Mail Reader Login Username / Email */
   ZOHO_CONNECTOR_USER: z.string().optional(),
@@ -426,6 +435,9 @@ const isSandboxEnv = process.env.SANDBOX === 'true' || process.env.SANDBOX === '
  */
 export const config = {
   ...rawEnv,
+  DATABASE_URL: (process.env.DATABASE_URL || rawEnv.DATABASE_URL || '').trim(),
+  AWS_S3_BUCKET: (process.env.AWS_S3_BUCKET || rawEnv.AWS_S3_BUCKET || '').trim(),
+  AWS_S3_PREFIX: (process.env.AWS_S3_PREFIX || rawEnv.AWS_S3_PREFIX || 'greenhouse').trim(),
   LLM_PROVIDER: resolvedLlmProvider,
   CLAUDE_API_KEY: resolvedClaudeApiKey || undefined,
   ANTHROPIC_WORKSPACE_ID: resolvedClaudeWorkspaceId || undefined,

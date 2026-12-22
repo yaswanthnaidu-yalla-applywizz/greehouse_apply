@@ -58,12 +58,39 @@ export async function findAuthUserByEmail(email: string): Promise<AuthUserLookup
     return { user: null, error: null };
   }
 
-  return findAuthUserByEmailWithPager(normalizedEmail, async (page, perPage) => {
+  try {
     const supabase = getDbClient();
-    const { data, error } = await supabase.auth.admin.listUsers({ page, perPage });
-    if (error) {
-      return { users: [], error: { message: error.message } };
+    const { data: ghUser } = await supabase
+      .from('gh_users')
+      .select('id, email, name, role, created_at, updated_at, last_sign_in_at')
+      .eq('email', normalizedEmail)
+      .maybeSingle();
+
+    if (ghUser) {
+      return {
+        user: {
+          id: ghUser.id || ghUser.email,
+          email: ghUser.email,
+          created_at: ghUser.created_at || new Date().toISOString(),
+          user_metadata: { full_name: ghUser.name },
+          app_metadata: { role: ghUser.role },
+        } as any,
+        error: null,
+      };
     }
-    return { users: data?.users ?? [], error: null };
-  });
+
+    if ((supabase as any)?.auth?.admin?.listUsers) {
+      return findAuthUserByEmailWithPager(normalizedEmail, async (page, perPage) => {
+        const { data, error } = await (supabase as any).auth.admin.listUsers({ page, perPage });
+        if (error) {
+          return { users: [], error: { message: error.message } };
+        }
+        return { users: data?.users ?? [], error: null };
+      });
+    }
+  } catch (err: any) {
+    return { user: null, error: { message: err?.message || 'Lookup failed' } };
+  }
+
+  return { user: null, error: null };
 }

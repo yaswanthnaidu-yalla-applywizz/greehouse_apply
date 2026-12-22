@@ -26,7 +26,7 @@ async function main(): Promise<void> {
     )
   );
 
-  const { data: profile } = await sb.from('profiles').select('applywizz_id').limit(1).maybeSingle();
+  const { data: profile } = await sb.from('gh_profiles').select('applywizz_id').limit(1).maybeSingle();
   const awl = profile?.applywizz_id;
   if (!awl) {
     console.log(JSON.stringify({ migration014Applied: 'unknown', reason: 'no profiles row for probe' }));

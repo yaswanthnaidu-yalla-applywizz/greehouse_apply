@@ -133,7 +133,7 @@ export async function upsertApplication(
       try {
         const supabase = getDbClient();
         const { data: profile } = await supabase
-          .from('profiles')
+          .from('gh_profiles')
           .select('ca_email')
           .eq('applywizz_id', payload.applywizz_id)
           .maybeSingle();

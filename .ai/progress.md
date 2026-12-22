@@ -1,4 +1,11 @@
-### CapSolver Submission-Time CAPTCHA Integration (2026-12-03 IMPLEMENTED — NOT DEPLOYED)
+### Agent and Greenhouse Apply rollout check (2026-12-17)
+
+- Railway listed successful December 14 deployments for the dashboard, ingest, worker, and candidate MCP from Greenhouse Apply `main` at `b3ce2de`. The December 9 Agent deployment succeeded. Railway did not report its source revision.
+- Agent Workday merged to `dev` on December 14. A local Playwright dry run reached Review. Verification through the normal Agent driver remains open.
+- The rrweb draft lifecycle was verified locally with synthetic cases on December 16. Deployment and its effect on application eligibility remain unverified.
+- Hosted checks still open for Agent include the candidate-service workflow, active D1/R2 persistence, and end-to-end submission proof. See the local handoff at `docs/tech_handover.md`.
+
+### CapSolver Submission-Time CAPTCHA Integration (2026-12-03 implementation checkpoint)
 - [x] **Status & schema:** added `CAPTCHA_REQUIRED` as a held status (not in-flight, not submitted) in `ApplicationStatus`, `QUEUE_DONE_STATUSES`, `RESOLVE_STATUS_PRESERVE`; migration `053_captcha_required_status.sql`; schema CHECK updated.
 - [x] **Config:** `CAPSOLVER_ENABLED`, `CAPSOLVER_API_KEY`, `CAPSOLVER_API_BASE`, `CAPSOLVER_MAX_ATTEMPTS`, `CAPSOLVER_TIMEOUT_MS`, `CAPSOLVER_POLL_INTERVAL_MS`; feature inert without a key.
 - [x] **Solver:** `src/submitter/captcha/capsolverClient.ts` (createTask + poll, redacted, never throws) and `captchaSolver.ts` (detect → extract → solve → inject → verify) reusing `observeAtsVerification`.
