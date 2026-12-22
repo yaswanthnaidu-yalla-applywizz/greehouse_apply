@@ -326,26 +326,6 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.assistant_create_run(UUID, TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.assistant_append_event(UUID, UUID, UUID, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.assistant_transition_run(UUID, UUID, INTEGER, TEXT, TEXT, UUID, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.assistant_update_progress(UUID, UUID, INTEGER, TEXT, JSONB, UUID, INTEGER, UUID, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.assistant_update_inputs(UUID, UUID, INTEGER, TEXT, TEXT, TEXT, UUID, JSONB) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.assistant_reclaim_answer(UUID, UUID, INTEGER, UUID, JSONB) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.assistant_heartbeat_answer(UUID, UUID, INTEGER) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.assistant_append_answer_failure(UUID, UUID, INTEGER, UUID, JSONB) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.assistant_save_reserved_answer(UUID, UUID, INTEGER, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.assistant_complete_answer(UUID, UUID, INTEGER, TEXT, UUID, JSONB, JSONB, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.assistant_create_run(UUID, TEXT, TEXT, TEXT, TEXT, TEXT) TO service_role;
-GRANT EXECUTE ON FUNCTION public.assistant_append_event(UUID, UUID, UUID, TEXT, JSONB) TO service_role;
-GRANT EXECUTE ON FUNCTION public.assistant_transition_run(UUID, UUID, INTEGER, TEXT, TEXT, UUID, TEXT, JSONB) TO service_role;
-GRANT EXECUTE ON FUNCTION public.assistant_update_progress(UUID, UUID, INTEGER, TEXT, JSONB, UUID, INTEGER, UUID, TEXT, JSONB) TO service_role;
-GRANT EXECUTE ON FUNCTION public.assistant_update_inputs(UUID, UUID, INTEGER, TEXT, TEXT, TEXT, UUID, JSONB) TO service_role;
-GRANT EXECUTE ON FUNCTION public.assistant_reclaim_answer(UUID, UUID, INTEGER, UUID, JSONB) TO service_role;
-GRANT EXECUTE ON FUNCTION public.assistant_heartbeat_answer(UUID, UUID, INTEGER) TO service_role;
-GRANT EXECUTE ON FUNCTION public.assistant_append_answer_failure(UUID, UUID, INTEGER, UUID, JSONB) TO service_role;
-GRANT EXECUTE ON FUNCTION public.assistant_save_reserved_answer(UUID, UUID, INTEGER, TEXT, TEXT, TEXT, TEXT) TO service_role;
-GRANT EXECUTE ON FUNCTION public.assistant_complete_answer(UUID, UUID, INTEGER, TEXT, UUID, JSONB, JSONB, TEXT, JSONB) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.assistant_claim_submission_recovery(
   p_run_id UUID, p_owner_id UUID, p_expected_version INTEGER, p_actor_id UUID
@@ -451,11 +431,3 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.assistant_claim_submission_recovery(UUID, UUID, INTEGER, UUID) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.assistant_begin_recovery_dispatch(UUID, UUID, INTEGER, UUID) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.assistant_recovery_dispatch_is_current(UUID, UUID, INTEGER, UUID) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.assistant_finish_submission_recovery(UUID, UUID, INTEGER, UUID, TEXT, UUID, JSONB) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.assistant_claim_submission_recovery(UUID, UUID, INTEGER, UUID) TO service_role;
-GRANT EXECUTE ON FUNCTION public.assistant_begin_recovery_dispatch(UUID, UUID, INTEGER, UUID) TO service_role;
-GRANT EXECUTE ON FUNCTION public.assistant_recovery_dispatch_is_current(UUID, UUID, INTEGER, UUID) TO service_role;
-GRANT EXECUTE ON FUNCTION public.assistant_finish_submission_recovery(UUID, UUID, INTEGER, UUID, TEXT, UUID, JSONB) TO service_role;

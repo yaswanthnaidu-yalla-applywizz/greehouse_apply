@@ -1,3 +1,11 @@
+# AWS RDS + S3 + Public Auth Migration Session (2026-12-18 to 2026-12-22)
+
+- Merged `dev` and `db-migrate` (`2525eeb`, safety backup `backup/db-migrate-pre-merge`), renumbered `054_public_auth_gh_users.sql`, and added `055_rename_tables_gh_prefix.sql` to prefix all remaining tables with `gh_`.
+- Upgraded `src/db/s3Storage.ts` and storage/auth callers (`storage.ts`, `storageCsvIngestion.ts`, `adminDashboard.ts`, `healthSnapshot.ts`, `liveSubmit.ts`, `auth.ts`, `reviews.ts`, `submissions.ts`, `ws.ts`) to private S3 presigned URLs (`gh_`-prefixed folders) and native JWT verification. `npm run build` and `tests/s3StorageAdapter.test.ts` + `tests/userMigrationScript.test.ts` (4/4) passed.
+- Provisioned private S3 bucket `applywizz-greenhouse-storage` (`ap-south-1`, BlockPublicAccess ON) and migrated all **10,373** `proofs_web` + **407** `resumes` objects (**10,780 total**, `failed=0`).
+- Completed `pg_dump` of Supabase DB2 `public` schema/data (`db2_public.dump`, ~244 MB).
+- **Immediate Blocker**: AWS RDS (`ats-automations`) security groups (`sg-0e84d42523cc6c60a` / `sg-0a207b7da7cd20ffb`) only allow IPv6 `::/32` on port `5432` with no IPv4 CIDR; waiting on AWS admin to add IPv4 `0.0.0.0/0` on port `5432` before running `pg_restore`, migrations `050`–`055`, `migrateAuthUsersToPublic.ts`, and Railway cutover.
+
 # CTO technical reference (2026-12-17)
 
 - Prepared the local handoff at `docs/tech_handover.md`. The [project brief](projectbrief.md), [system patterns](systemPatterns.md), [deployment notes](techContext.md#deployment), and [progress log](progress.md) reflect the December 17 checks.

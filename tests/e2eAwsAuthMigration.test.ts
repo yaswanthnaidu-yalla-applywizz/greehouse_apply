@@ -80,17 +80,17 @@ describe('End-to-End AWS Migration & Public Auth Lifecycle', () => {
     assert.equal(verified, true, 'Enrollment verification should succeed');
   });
 
-  it('4. S3 storage generates structured keys and public URLs under greenhouse/ prefix', () => {
+  it('4. S3 storage generates structured gh_ keys under greenhouse/ prefix', () => {
     const webProofKey = buildS3ObjectKey('web_proofs', 'app-uuid-1_web.png');
-    assert.equal(webProofKey, 'greenhouse/web_proofs/app-uuid-1_web.png');
+    assert.equal(webProofKey, 'greenhouse/gh_web_proofs/app-uuid-1_web.png');
 
     const failedProofKey = buildS3ObjectKey('failed_proofs', 'app-uuid-2_failed.png');
-    assert.equal(failedProofKey, 'greenhouse/failed_proofs/app-uuid-2_failed.png');
+    assert.equal(failedProofKey, 'greenhouse/gh_failed_proofs/app-uuid-2_failed.png');
 
     const emailProofKey = buildS3ObjectKey('email_proofs', 'app-uuid-3_mail_proof.png');
-    assert.equal(emailProofKey, 'greenhouse/email_proofs/app-uuid-3_mail_proof.png');
+    assert.equal(emailProofKey, 'greenhouse/gh_email_proofs/app-uuid-3_mail_proof.png');
 
     const csvKey = buildS3ObjectKey('csv_uploads', 'jobs_today.csv');
-    assert.equal(csvKey, 'greenhouse/csv_uploads/jobs_today.csv');
+    assert.equal(csvKey, 'greenhouse/gh_csv_uploads/jobs_today.csv');
   });
 });
