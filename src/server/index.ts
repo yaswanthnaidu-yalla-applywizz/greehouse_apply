@@ -953,7 +953,10 @@ export function startServer(
   return server;
 }
 
-// Auto-start when executed directly
-if (process.argv[1] && process.argv[1].includes('server')) {
+// Auto-start when executed directly or via bootstrap.js
+if (
+  process.argv[1] &&
+  (process.argv[1].includes('server') || process.argv[1].includes('bootstrap'))
+) {
   startServer();
 }
